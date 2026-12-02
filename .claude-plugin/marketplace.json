@@ -1,0 +1,5 @@
+{
+  "name": "workbar",
+  "owner": { "name": "cheenu1213" },
+  "plugins": [{ "name": "workbar", "source": "./" }]
+}
