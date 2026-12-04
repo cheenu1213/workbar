@@ -28,8 +28,11 @@ export type UsageRow = { name: string; tokens: number }
 
 export type Guard = {
   facts: Fact[]
-  // The context window's fill after the last reply, 0 to 100.
+  // How far the context is toward the autocompact point after the last reply, 0 to 100.
   percent: number | null
+  // Tokens in use, and the token count where autocompact runs.
+  used: number | null
+  compactAt: number | null
   // The highest threshold Claude was already told about since the last compaction.
   warnedAt: number
   compactions: number

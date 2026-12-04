@@ -21,7 +21,7 @@ const BAND = {
 // Stands for the engine, with a context fill the test sets and a record of what was appended
 // and what the summarizer was told.
 const engine = (on: On) => {
-  const seen = { percent: 10, notes: [] as string[], instructions: [] as string[] }
+  const seen = { percent: 10, breakdown: undefined as unknown, weekly: [] as unknown[], notes: [] as string[], instructions: [] as string[] }
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('tool.register', () => ({ value: {} }) as never)
   on('command.register', () => ({ value: undefined }) as never)
@@ -30,7 +30,9 @@ const engine = (on: On) => {
   on('command.run', () => ({}))
   on('turn.complete', () => ({ text: '' }))
   on('prompt.compose', () => ({ sections: [{ id: 'intro', text: 'You are Claude.', scope: 'shared' as const }] }))
-  on('session.usage', () => ({ value: { startedAt: 0, context: { window: 200000, percent: seen.percent }, rateLimits: [] } }) as never)
+  on('session.usage', () => ({
+    value: { startedAt: 0, context: { window: 200000, percent: seen.percent, breakdown: seen.breakdown }, rateLimits: seen.weekly },
+  }) as never)
   on('ui.invalidate', () => ({ value: undefined }) as never)
   on('session.append', (_, e, next) => {
     const block = (e as unknown as { message: { content: { text: string }[] } }).message.content[0]
@@ -81,21 +83,21 @@ test('at 70% and 85% Claude is told once each to save what is missing, and the b
   await start($)
   seen.percent = 55
   await turn($)
-  expect(await band($)).toEqual(['Context 55% full | 0 facts saved | /health'])
+  expect(await band($)).toEqual(['Context 55% to autocompact | 0 facts saved | /health'])
   expect(seen.notes).toEqual([])
 
   seen.percent = 72
   await turn($)
   await turn($)
   expect(seen.notes.length).toBe(1)
-  expect(seen.notes[0]).toContain('70% full')
+  expect(seen.notes[0]).toContain('70% of the way to autocompact')
 
   seen.percent = 88
   await turn($)
   await turn($)
   expect(seen.notes.length).toBe(2)
   expect(seen.notes[1]).toContain('compact soon')
-  expect(await band($)).toEqual(['CONTEXT 88% FULL, compacting soon | 0 facts saved | /health to see them'])
+  expect(await band($)).toEqual(['AUTOCOMPACT SOON: 88% | 0 facts saved | /health to see them'])
 })
 
 test('saved facts are kept word for word, a corrected one replaces the old, and a fact needs a source', async ($, on) => {
@@ -140,7 +142,7 @@ test('a compaction tells the summarizer to keep the facts exact, then reminds Cl
 
   seen.percent = 75
   await turn($)
-  expect(seen.notes.at(-1)).toContain('70% full')
+  expect(seen.notes.at(-1)).toContain('70% of the way to autocompact')
 })
 
 test('/facts lists them for the person only', async ($, on) => {
@@ -169,7 +171,28 @@ test('Session health draws the fill, the status and the facts in large text', as
   const texts = (await ui.findAll({ type: 'Text' })).map(t => t.text)
   await ui.unmount()
 
-  expect(texts[0]).toBe('Context 72% full')
+  expect(texts[0]).toBe('72% to autocompact')
   expect(texts).toContain('Getting long. Claude is saving verified numbers.')
   expect(texts).toContain('Client D | CPL: $28.77 (source: 30 day report)')
+})
+
+test('the fill is measured toward autocompact, not the whole window', async ($, on) => {
+  const seen = engine(on)
+  // A 1M window with autocompact near 400k: 600k is held back as the reserve.
+  seen.percent = 30
+  seen.breakdown = {
+    rawMaxTokens: 1000000,
+    categories: [
+      { name: 'Messages', tokens: 280000, isDeferred: false, kind: 'used', color: 'x' },
+      { name: 'MCP tools', tokens: 20000, isDeferred: false, kind: 'used', color: 'x' },
+      { name: 'Free space', tokens: 100000, isDeferred: false, kind: 'free', color: 'x' },
+      { name: 'Autocompact buffer', tokens: 600000, isDeferred: false, kind: 'buffer', color: 'x' },
+    ],
+  }
+  seen.weekly = [{ kind: 'seven_day', percentUsed: 41 }]
+  await start($)
+  await turn($)
+
+  expect(await band($)).toEqual(['Context 75% to autocompact (300k of 400k) | 0 facts saved | /health'])
+  expect(seen.notes[0]).toContain('70% of the way to autocompact')
 })

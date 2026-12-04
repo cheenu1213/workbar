@@ -15,10 +15,11 @@ A plain text progress bar above the prompt while Claude works on a daily task:
 Long chats get compacted: older messages become a summary, and numbers in a summary can drift. The guard stops that from turning into made up numbers. It runs on its own in every session.
 
 * Claude saves each number it verifies (spend, leads, CPL, ROAS, targets, dates, decisions) with its source, the moment it verifies it. A corrected number replaces the old one.
-* At 50% full a second line shows above the prompt: `Context 62% full | 14 facts saved | /health`.
+* Every percent is measured toward the point where autocompact runs, not the model's whole window. With autocompact near 400k on a 1M model, 100% means 400k.
+* At 50% a second line shows above the prompt: `Context 62% to autocompact (248k of 400k) | 14 facts saved | /health`.
 * At 70% and again at 85%, Claude is told to save anything verified that is still missing.
 * When the chat compacts, the summarizer is told to keep every saved number exact, and the saved list goes back into Claude's instructions word for word. Claude is told to use only those numbers, what is still on screen, or what you give again, and to ask before using anything else.
-* `/health` opens Session health: the context fill, where it goes, the weekly limit, and every saved fact, in large text.
+* `/health` opens Session health across the whole window, in title size text: how close autocompact is, where the context goes, the weekly limit, and every saved fact. It also sits beside the chat from the start of each session.
 * `/facts` lists the saved facts in the chat, for you only.
 
 ## Install

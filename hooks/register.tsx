@@ -22,6 +22,7 @@ import {
   removeFacts,
   saveFacts,
   status,
+  toCompact,
   usageRows,
 } from './guard'
 import { PRESETS, WEEKLY_CALLS, barLine, newBar } from './stages'
@@ -32,7 +33,7 @@ const bar = atom({ plugin: 'workbar', key: 'bar' } as const, null as Bar | null,
 
 // The long session guard: context fill, saved facts. Kept with the transcript, so a resumed
 // session still has its facts and /clear starts clean.
-const guard = atom({ plugin: 'workbar', key: 'guard' } as const, newGuard(), { shape: 'guard-1' })
+const guard = atom({ plugin: 'workbar', key: 'guard' } as const, newGuard(), { shape: 'guard-2' })
 
 const TOOL = 'progress'
 const TOOL_ID = 'mcp__workbar__progress'
@@ -121,17 +122,18 @@ const FACTS_SCHEMA = {
 // Reads the context window's fill and breakdown; nothing changes when the engine has no reading.
 const measure = async ($: EngineInterface) => {
   const usage = await $.session.usage({ breakdown: 'summary' })
-  const percent = typeof usage.context.percent === 'number' ? Math.round(usage.context.percent) : null
   const weekly = (usage.rateLimits ?? []).find((r: { kind: string }) => r.kind === 'seven_day')
 
   return {
-    percent,
+    ...toCompact(usage.context.breakdown, usage.context.percent),
     rows: usageRows(usage.context.breakdown?.categories ?? []),
     weekly: weekly === undefined ? null : Math.round(weekly.percentUsed),
   }
 }
 
-const openHealth = ($: EngineInterface) => $.ui.open({ id: HEALTH_PANE, title: 'Session health' })
+// /health asks for the whole window; at session start it takes the ordinary seat beside the chat.
+const openHealth = ($: EngineInterface, isFull = false) =>
+  $.ui.open({ id: HEALTH_PANE, title: 'Session health', columns: 60, ...(isFull ? { placement: 'full' as const } : {}) })
 
 // After each reply: read the context fill, and at 70% and 85% tell Claude to save what is missing.
 const checkGuard = async ($: EngineInterface) => {
@@ -142,7 +144,7 @@ const checkGuard = async ($: EngineInterface) => {
       $,
       guard,
       g => {
-        const next = { ...g, percent: reading.percent, rows: reading.rows.length > 0 ? reading.rows : g.rows, weekly: reading.weekly }
+        const next = { ...g, percent: reading.percent, used: reading.used, compactAt: reading.compactAt, rows: reading.rows.length > 0 ? reading.rows : g.rows, weekly: reading.weekly }
         const found = reading.percent === null ? null : noteFor(g, reading.percent)
         due = found
 
@@ -253,32 +255,49 @@ export const register: Register = on => {
     const small = e.props.placement === 'widget'
 
     return (
-      <Box flexDirection="column" gap={1} padding={1}>
-        <Text size="title" weight="bold">
-          {g.percent === null ? 'Context: no reading yet' : `Context ${g.percent}% full`}
-        </Text>
-        {g.percent !== null && <Text size="heading">{meter(g.percent)}</Text>}
-        <Text size="heading">{status(g.percent)}</Text>
-        {!small && g.weekly !== null && <Text size="body">Weekly limit: {g.weekly}% used</Text>}
-        {!small && g.compactions > 0 && <Text size="body">Compacted {g.compactions}x this session</Text>}
+      <Box flexDirection="column" gap={2} padding={2}>
+        <Box flexDirection="column">
+          <Text size="title" weight="bold">
+            {g.percent === null ? 'No reading yet' : `${g.percent}% to autocompact`}
+          </Text>
+          {g.percent !== null && (
+            <Text size="title" weight="bold">
+              {meter(g.percent, small ? 12 : 24)}
+            </Text>
+          )}
+          {g.used !== null && g.compactAt !== null && (
+            <Text size="heading">
+              {kTokens(g.used)} used of {kTokens(g.compactAt)} before it compacts
+            </Text>
+          )}
+          <Text size="heading" weight="semibold">
+            {status(g.percent)}
+          </Text>
+        </Box>
+        {!small && (g.weekly !== null || g.compactions > 0) && (
+          <Box flexDirection="column">
+            {g.weekly !== null && <Text size="heading">Weekly limit: {g.weekly}% used</Text>}
+            {g.compactions > 0 && <Text size="heading">Compacted {g.compactions}x this session</Text>}
+          </Box>
+        )}
         {!small && g.rows.length > 0 && (
           <Box flexDirection="column">
-            <Text size="heading" weight="bold">
+            <Text size="title" weight="bold">
               Where it goes
             </Text>
             {g.rows.map(r => (
-              <Text size="body">
-                {meter(total === 0 ? 0 : (r.tokens / total) * 100, 10)} {r.name}: {kTokens(r.tokens)}
+              <Text size="heading">
+                {meter(total === 0 ? 0 : (r.tokens / total) * 100, 12)} {r.name}: {kTokens(r.tokens)}
               </Text>
             ))}
           </Box>
         )}
         <Box flexDirection="column">
-          <Text size="heading" weight="bold">
+          <Text size="title" weight="bold">
             Saved facts: {g.facts.length}
           </Text>
-          {g.facts.length === 0 && <Text size="body">Claude saves each number here as it verifies it.</Text>}
-          {!small && g.facts.slice(-40).map(f => <Text size="body">{factLine(f)}</Text>)}
+          {g.facts.length === 0 && <Text size="heading">Claude saves each number here as it verifies it.</Text>}
+          {!small && g.facts.slice(-40).map(f => <Text size="heading">{factLine(f)}</Text>)}
         </Box>
       </Box>
     )
@@ -311,7 +330,7 @@ export const register: Register = on => {
       } catch {
         // Show the last reading.
       }
-      await openHealth($)
+      await openHealth($, true)
 
       return { text: 'Session health is open.', isTextDisplayOnly: true as const }
     }
@@ -393,7 +412,7 @@ export const register: Register = on => {
     return (
       <Box flexDirection="column">
         {current !== null && <Text bold={current.waiting !== null}>{barLine(current)}</Text>}
-        {extra !== null && <Text bold={extra.startsWith('CONTEXT')}>{extra}</Text>}
+        {extra !== null && <Text bold={extra.startsWith('AUTOCOMPACT')}>{extra}</Text>}
       </Box>
     )
   })

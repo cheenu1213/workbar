@@ -13,7 +13,36 @@ export const FACTS_TOOL = 'facts'
 export const FACTS_TOOL_ID = 'mcp__workbar__facts'
 export const HEALTH_PANE = 'workbar-health'
 
-export const newGuard = (): Guard => ({ facts: [], percent: null, warnedAt: 0, compactions: 0, rows: [], weekly: null })
+export const newGuard = (): Guard => ({
+  facts: [],
+  percent: null,
+  used: null,
+  compactAt: null,
+  warnedAt: 0,
+  compactions: 0,
+  rows: [],
+  weekly: null,
+})
+
+type Category = { name: string; tokens: number; isDeferred: boolean; kind?: string }
+
+// How far the context is toward autocompact, not toward the model's whole window: with
+// autocompact near 400k on a 1M model, 40% of the window is already the compaction point.
+// The point is the window less the compaction reserve the breakdown reports.
+export const toCompact = (
+  breakdown: { categories: readonly Category[]; rawMaxTokens: number } | undefined,
+  windowPercent: number | undefined,
+): { percent: number | null; used: number | null; compactAt: number | null } => {
+  if (breakdown !== undefined && breakdown.rawMaxTokens > 0) {
+    const sum = (kind: string) => breakdown.categories.filter(c => c.kind === kind).reduce((n, c) => n + c.tokens, 0)
+    const used = sum('used')
+    const compactAt = Math.max(1, breakdown.rawMaxTokens - sum('buffer'))
+
+    return { percent: Math.round((used / compactAt) * 100), used, compactAt }
+  }
+
+  return { percent: typeof windowPercent === 'number' ? Math.round(windowPercent) : null, used: null, compactAt: null }
+}
 
 const clean = (text: unknown, max: number) =>
   String(text ?? '')
@@ -82,9 +111,9 @@ export const compactInstructions = (guard: Guard, before: string | undefined) =>
     .filter(t => t.trim() !== '')
     .join('\n\n')
 
-export const SAVE_NOTE = `The context window is ${SAVE_AT}% full. Before the next step, save with ${FACTS_TOOL_ID} every verified number and decision from this session that is not on file yet, each with its source. Do not mention this note to the person.`
+export const SAVE_NOTE = `The conversation is ${SAVE_AT}% of the way to autocompact. Before the next step, save with ${FACTS_TOOL_ID} every verified number and decision from this session that is not on file yet, each with its source. Do not mention this note to the person.`
 
-export const SOON_NOTE = `The context window is ${SOON_AT}% full and will compact soon. Save with ${FACTS_TOOL_ID} anything verified that is still missing from the file now. Do not mention this note to the person.`
+export const SOON_NOTE = `The conversation is ${SOON_AT}% of the way to autocompact and will compact soon. Save with ${FACTS_TOOL_ID} anything verified that is still missing from the file now. Do not mention this note to the person.`
 
 export const AFTER_COMPACT_NOTE = `The conversation was just compacted. Numbers in the summary may be less exact than the originals. Take numbers only from the Saved facts section of your instructions, from what is still visible, or from the person. Recheck anything else before you use it. Do not mention this note to the person.`
 
@@ -100,8 +129,9 @@ export const noteFor = (guard: Guard, percent: number): { note: string; level: n
 export const guardLine = (guard: Guard): string | null => {
   const p = guard.percent
   const facts = `${guard.facts.length} fact${guard.facts.length === 1 ? '' : 's'} saved`
-  if (p !== null && p >= SOON_AT) return `CONTEXT ${p}% FULL, compacting soon | ${facts} | /health to see them`
-  if (p !== null && p >= SHOW_AT) return `Context ${p}% full | ${facts} | /health`
+  const tokens = guard.used !== null && guard.compactAt !== null ? ` (${kTokens(guard.used)} of ${kTokens(guard.compactAt)})` : ''
+  if (p !== null && p >= SOON_AT) return `AUTOCOMPACT SOON: ${p}%${tokens} | ${facts} | /health to see them`
+  if (p !== null && p >= SHOW_AT) return `Context ${p}% to autocompact${tokens} | ${facts} | /health`
   if (guard.compactions > 0) return `Compacted ${guard.compactions}x | ${facts} carried over | /health`
 
   return null
@@ -111,13 +141,13 @@ export const status = (percent: number | null) => {
   if (percent === null) return 'No reading yet. It updates after each reply.'
   if (percent >= SOON_AT) return 'Compacting soon. Saved facts carry over word for word.'
   if (percent >= SAVE_AT) return 'Getting long. Claude is saving verified numbers.'
-  if (percent >= SHOW_AT) return 'Half full. Fine to keep going.'
+  if (percent >= SHOW_AT) return 'Halfway to autocompact. Fine to keep going.'
 
   return 'Plenty of room.'
 }
 
 // A text bar that reads at any size.
-export const meter = (percent: number, width = 20) => {
+export const meter = (percent: number, width = 24) => {
   const filled = Math.max(0, Math.min(width, Math.round((percent / 100) * width)))
 
   return '█'.repeat(filled) + '░'.repeat(width - filled)
