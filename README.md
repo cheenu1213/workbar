@@ -79,3 +79,4 @@ Either one takes effect in the next session you start.
 * `hooks/path.ts`: Claude's path, the steps of each prompt
 * `commands/*.md`: the six slash commands
 * `tests/`: `claude plugin test` runs them
+* `.github/workflows/test.yml`: GitHub runs the validation and the tests on every pull request and every push to main
