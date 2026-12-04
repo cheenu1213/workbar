@@ -10,6 +10,17 @@ A plain text progress bar above the prompt while Claude works on a daily task:
 * When the task is done it shows one line: what got finished and where it was saved.
 * Starting another task starts a new bar.
 
+## Long session guard
+
+Long chats get compacted: older messages become a summary, and numbers in a summary can drift. The guard stops that from turning into made up numbers. It runs on its own in every session.
+
+* Claude saves each number it verifies (spend, leads, CPL, ROAS, targets, dates, decisions) with its source, the moment it verifies it. A corrected number replaces the old one.
+* At 50% full a second line shows above the prompt: `Context 62% full | 14 facts saved | /health`.
+* At 70% and again at 85%, Claude is told to save anything verified that is still missing.
+* When the chat compacts, the summarizer is told to keep every saved number exact, and the saved list goes back into Claude's instructions word for word. Claude is told to use only those numbers, what is still on screen, or what you give again, and to ask before using anything else.
+* `/health` opens Session health: the context fill, where it goes, the weekly limit, and every saved fact, in large text.
+* `/facts` lists the saved facts in the chat, for you only.
+
 ## Install
 
 At the prompt of a Claude Code terminal session:
@@ -59,5 +70,6 @@ Either one takes effect in the next session you start.
 * `hooks/register.tsx`: the hooks (the bar, the progress tool, the commands, gates)
 * `hooks/stages.ts`: the stages of each task and the line the bar draws
 * `hooks/actions.ts`: what each progress call does to the bar
+* `hooks/guard.ts`: the long session guard: thresholds, saved facts, what Claude is told
 * `commands/*.md`: the six slash commands
 * `tests/`: `claude plugin test` runs them

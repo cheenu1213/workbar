@@ -1,15 +1,38 @@
 import { atom, read, update } from 'claude-code'
-import type { Register } from 'claude-code'
+import type { EngineInterface, Register } from 'claude-code'
 
-import type { Bar } from '../types'
+import type { Bar, Guard } from '../types'
 
 import { apply } from './actions'
 import type { ProgressInput } from './actions'
+import {
+  AFTER_COMPACT_NOTE,
+  FACTS_TOOL,
+  FACTS_TOOL_ID,
+  HEALTH_PANE,
+  SOON_AT,
+  compactInstructions,
+  factLine,
+  factsSection,
+  guardLine,
+  kTokens,
+  meter,
+  newGuard,
+  noteFor,
+  removeFacts,
+  saveFacts,
+  status,
+  usageRows,
+} from './guard'
 import { PRESETS, WEEKLY_CALLS, barLine, newBar } from './stages'
 
 // The bar above the prompt. Change the shape tag when Bar's fields change, so a value an
 // earlier version stored is declined rather than misread.
 const bar = atom({ plugin: 'workbar', key: 'bar' } as const, null as Bar | null, { shape: 'bar-1' })
+
+// The long session guard: context fill, saved facts. Kept with the transcript, so a resumed
+// session still has its facts and /clear starts clean.
+const guard = atom({ plugin: 'workbar', key: 'guard' } as const, newGuard(), { shape: 'guard-1' })
 
 const TOOL = 'progress'
 const TOOL_ID = 'mcp__workbar__progress'
@@ -71,6 +94,74 @@ const SCHEMA = {
   required: ['action'],
 }
 
+const FACTS_SCHEMA = {
+  type: 'object',
+  properties: {
+    action: { type: 'string', enum: ['save', 'remove', 'list'], description: 'save new or corrected facts, remove wrong ones, or list what is on file.' },
+    facts: {
+      type: 'array',
+      description: 'save: the verified facts.',
+      items: {
+        type: 'object',
+        properties: {
+          label: { type: 'string', description: 'What it is, such as "Client A roofing, 30 day CPL".' },
+          value: { type: 'string', description: 'The exact value as verified, with units and dates, such as "$37.08 (Aug 24 to Sep 22)".' },
+          source: { type: 'string', description: 'Where it came from: the export, screenshot, file or message.' },
+          client: { type: 'string', description: 'The client it belongs to, or empty.' },
+        },
+        required: ['label', 'value', 'source'],
+      },
+    },
+    labels: { type: 'array', items: { type: 'string' }, description: 'remove: the labels to remove.' },
+    client: { type: 'string', description: 'remove: the client of those labels, or empty.' },
+  },
+  required: ['action'],
+}
+
+// Reads the context window's fill and breakdown; nothing changes when the engine has no reading.
+const measure = async ($: EngineInterface) => {
+  const usage = await $.session.usage({ breakdown: 'summary' })
+  const percent = typeof usage.context.percent === 'number' ? Math.round(usage.context.percent) : null
+  const weekly = (usage.rateLimits ?? []).find((r: { kind: string }) => r.kind === 'seven_day')
+
+  return {
+    percent,
+    rows: usageRows(usage.context.breakdown?.categories ?? []),
+    weekly: weekly === undefined ? null : Math.round(weekly.percentUsed),
+  }
+}
+
+const openHealth = ($: EngineInterface) => $.ui.open({ id: HEALTH_PANE, title: 'Session health' })
+
+// After each reply: read the context fill, and at 70% and 85% tell Claude to save what is missing.
+const checkGuard = async ($: EngineInterface) => {
+  try {
+    const reading = await measure($)
+    let due: { note: string; level: number } | null = null
+    await update(
+      $,
+      guard,
+      g => {
+        const next = { ...g, percent: reading.percent, rows: reading.rows.length > 0 ? reading.rows : g.rows, weekly: reading.weekly }
+        const found = reading.percent === null ? null : noteFor(g, reading.percent)
+        due = found
+
+        return found === null ? next : { ...next, warnedAt: found.level }
+      },
+      { lasts: 'transcript' },
+    )
+    const fired = due as { note: string; level: number } | null
+    if (fired !== null) {
+      await $.session.append({ message: { type: 'user', content: [{ type: 'text', text: fired.note }] } })
+      if (fired.level >= SOON_AT) {
+        $.ui.toast('Context almost full. Claude is saving the verified numbers before it compacts.')
+      }
+    }
+  } catch {
+    // No reading this time: the guard keeps its last one.
+  }
+}
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.tool.register({
@@ -80,15 +171,117 @@ export const register: Register = on => {
       inputSchema: SCHEMA,
       isDeferred: false,
     })
+    await $.tool.register({
+      name: FACTS_TOOL,
+      description:
+        'Keeps verified numbers and decisions on file, word for word, so they survive when a long conversation is compacted: save, remove, list. The Saved facts section of your instructions says when.',
+      inputSchema: FACTS_SCHEMA,
+      isDeferred: false,
+    })
+    await $.command.register({ name: 'health', description: 'Show the context window and the saved facts in large text' })
+    await $.command.register({ name: 'facts', description: 'List the facts Claude saved this session' })
+    void openHealth($).catch(() => undefined)
 
     return next(e)
   })
 
-  // Claude's instructions carry the Workbar section, after everything else.
+  // Claude's instructions carry the Workbar and Saved facts sections, after everything else.
+  // The facts section goes out fresh when the conversation compacts, not every turn.
   on('prompt.compose', async ($, e, next) => {
     const composed = await next(e)
+    const current = await read($, guard)
 
-    return { sections: [...composed.sections, { id: 'workbar:guide', text: GUIDE, scope: 'session' as const }] }
+    return {
+      sections: [
+        ...composed.sections,
+        { id: 'workbar:guide', text: GUIDE, scope: 'session' as const },
+        { id: 'workbar:facts', text: factsSection(current), scope: 'session' as const },
+      ],
+    }
+  })
+
+  // The facts tool. Only the main conversation keeps the file.
+  on('tool.run', { tool: FACTS_TOOL_ID }, async ($, e) => {
+    if (e.agentId !== undefined) {
+      return { result: 'Only the main conversation keeps the facts file.' }
+    }
+    const input = e as unknown as { action?: string; facts?: unknown; labels?: unknown; client?: unknown }
+    if (input.action === 'list') {
+      const current = await read($, guard)
+
+      return { result: current.facts.length === 0 ? 'No facts on file.' : current.facts.map(factLine).join('\n') }
+    }
+    let reply = ''
+    await update(
+      $,
+      guard,
+      current => {
+        const outcome = input.action === 'remove' ? removeFacts(current, input.labels, input.client) : saveFacts(current, input.facts)
+        reply = outcome.reply
+
+        return outcome.guard
+      },
+      { lasts: 'transcript' },
+    )
+    $.ui.invalidate('prompt.section')
+
+    return { result: reply }
+  }).catch(() => ({ result: 'The facts file could not update this time.' }))
+
+  // Before a compaction, the summarizer is told to keep every saved number exact. After it,
+  // Claude is reminded that the facts section is the source of truth.
+  on('session.compact', async ($, e, next) => {
+    if (e.agentId !== undefined || e.trigger === 'precompute') return next(e)
+    const current = await read($, guard)
+    const done = await next({ ...e, instructions: compactInstructions(current, e.instructions) })
+
+    if (done.skip === undefined) {
+      await update($, guard, g => ({ ...g, compactions: g.compactions + 1, warnedAt: 0, percent: null }), { lasts: 'transcript' })
+      await $.session.append({ message: { type: 'user', content: [{ type: 'text', text: AFTER_COMPACT_NOTE }] } }).catch(() => undefined)
+    }
+
+    return done
+  }).catch(($, e, next) => next(e))
+
+
+
+  // Session health: big, plain text, readable at any pane size.
+  on('ui.render', { component: 'Pane', requestId: HEALTH_PANE }, async ($, e) => {
+    const { Box, Text } = $.ui.resolve(e)
+    const g = await read($, guard)
+    const total = g.rows.reduce((n, r) => n + r.tokens, 0)
+    const small = e.props.placement === 'widget'
+
+    return (
+      <Box flexDirection="column" gap={1} padding={1}>
+        <Text size="title" weight="bold">
+          {g.percent === null ? 'Context: no reading yet' : `Context ${g.percent}% full`}
+        </Text>
+        {g.percent !== null && <Text size="heading">{meter(g.percent)}</Text>}
+        <Text size="heading">{status(g.percent)}</Text>
+        {!small && g.weekly !== null && <Text size="body">Weekly limit: {g.weekly}% used</Text>}
+        {!small && g.compactions > 0 && <Text size="body">Compacted {g.compactions}x this session</Text>}
+        {!small && g.rows.length > 0 && (
+          <Box flexDirection="column">
+            <Text size="heading" weight="bold">
+              Where it goes
+            </Text>
+            {g.rows.map(r => (
+              <Text size="body">
+                {meter(total === 0 ? 0 : (r.tokens / total) * 100, 10)} {r.name}: {kTokens(r.tokens)}
+              </Text>
+            ))}
+          </Box>
+        )}
+        <Box flexDirection="column">
+          <Text size="heading" weight="bold">
+            Saved facts: {g.facts.length}
+          </Text>
+          {g.facts.length === 0 && <Text size="body">Claude saves each number here as it verifies it.</Text>}
+          {!small && g.facts.slice(-40).map(f => <Text size="body">{factLine(f)}</Text>)}
+        </Box>
+      </Box>
+    )
   })
 
   // The progress tool. A subagent's call moves nothing: the bar follows the main conversation.
@@ -110,6 +303,25 @@ export const register: Register = on => {
   // A slash command starts its task's bar, then runs as written (its prompt runs the skill).
   on('command.run', async ($, e, next) => {
     const key = e.command.replace(/^workbar:/, '')
+
+    if (key === 'health') {
+      try {
+        const reading = await measure($)
+        await update($, guard, g => ({ ...g, ...reading, rows: reading.rows.length > 0 ? reading.rows : g.rows }), { lasts: 'transcript' })
+      } catch {
+        // Show the last reading.
+      }
+      await openHealth($)
+
+      return { text: 'Session health is open.', isTextDisplayOnly: true as const }
+    }
+    if (key === 'facts') {
+      const current = await read($, guard)
+      const text = current.facts.length === 0 ? 'No facts saved yet.' : `Saved facts (${current.facts.length}):\n${current.facts.map(f => `* ${factLine(f)}`).join('\n')}`
+
+      return { text, isTextDisplayOnly: true as const }
+    }
+
 
     if (COMMANDS.has(key)) {
       const preset = PRESETS[key]
@@ -152,8 +364,10 @@ export const register: Register = on => {
           : { ...current, waiting: 'your reply to carry on' },
       )
     }
+    const done = await next(e)
+    if (e.agentId === undefined) await checkGuard($)
 
-    return next(e)
+    return done
   })
 
   // The person answered: back to work.
@@ -169,17 +383,24 @@ export const register: Register = on => {
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const current = await read($, bar)
 
-    if (current === null || e.props.hasSurvey) {
+    const extra = guardLine(await read($, guard))
+
+    if ((current === null && extra === null) || e.props.hasSurvey) {
       return next(e)
     }
-    const { Text } = $.ui.resolve(e)
+    const { Box, Text } = $.ui.resolve(e)
 
-    return <Text bold={current.waiting !== null}>{barLine(current)}</Text>
+    return (
+      <Box flexDirection="column">
+        {current !== null && <Text bold={current.waiting !== null}>{barLine(current)}</Text>}
+        {extra !== null && <Text bold={extra.startsWith('CONTEXT')}>{extra}</Text>}
+      </Box>
+    )
   })
 
   // The bar's own tool calls add nothing to the chat; the full view (ctrl+o) still shows them.
   on('ui.render', { component: 'ToolUse' }, async ($, e, next) => {
-    if (e.props.tool !== TOOL_ID || e.props.isExpanded === true) {
+    if ((e.props.tool !== TOOL_ID && e.props.tool !== FACTS_TOOL_ID) || e.props.isExpanded === true) {
       return next(e)
     }
     const { Box } = $.ui.resolve(e)

@@ -1,0 +1,134 @@
+import type { Fact, Guard, UsageRow } from '../types'
+
+// Long session guard: the context window's fill, the facts Claude saved, and what each does.
+
+// The band line shows from here.
+export const SHOW_AT = 50
+// Claude is told to save every verified number it has not saved yet.
+export const SAVE_AT = 70
+// Autocompact is near: saved again, and the person gets a toast.
+export const SOON_AT = 85
+
+export const FACTS_TOOL = 'facts'
+export const FACTS_TOOL_ID = 'mcp__workbar__facts'
+export const HEALTH_PANE = 'workbar-health'
+
+export const newGuard = (): Guard => ({ facts: [], percent: null, warnedAt: 0, compactions: 0, rows: [], weekly: null })
+
+const clean = (text: unknown, max: number) =>
+  String(text ?? '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, max)
+
+// Saves facts: one with the same label and client replaces the old one, so a corrected
+// number never sits beside the wrong one.
+export const saveFacts = (guard: Guard, input: unknown): { guard: Guard; reply: string } => {
+  const list = Array.isArray(input) ? input : []
+  let facts = guard.facts
+  let saved = 0
+  for (const raw of list) {
+    const one = (raw ?? {}) as Record<string, unknown>
+    const fact: Fact = {
+      label: clean(one.label, 120),
+      value: clean(one.value, 200),
+      source: clean(one.source, 160),
+      client: clean(one.client, 60),
+    }
+    if (fact.label === '' || fact.value === '' || fact.source === '') continue
+    const same = (f: Fact) => f.label.toLowerCase() === fact.label.toLowerCase() && f.client.toLowerCase() === fact.client.toLowerCase()
+    facts = [...facts.filter(f => !same(f)), fact]
+    saved += 1
+  }
+  facts = facts.slice(-300)
+
+  return {
+    guard: { ...guard, facts },
+    reply:
+      saved === 0
+        ? 'Nothing saved: each fact needs a label, a value and a source.'
+        : `Saved ${saved}. ${facts.length} facts on file.`,
+  }
+}
+
+export const removeFacts = (guard: Guard, labels: unknown, client: unknown): { guard: Guard; reply: string } => {
+  const names = new Set((Array.isArray(labels) ? labels : []).map(l => clean(l, 120).toLowerCase()))
+  const who = clean(client, 60).toLowerCase()
+  const facts = guard.facts.filter(f => !(names.has(f.label.toLowerCase()) && f.client.toLowerCase() === who))
+
+  return { guard: { ...guard, facts }, reply: `Removed ${guard.facts.length - facts.length}. ${facts.length} facts on file.` }
+}
+
+export const factLine = (f: Fact) => `${f.client === '' ? '' : `${f.client} | `}${f.label}: ${f.value} (source: ${f.source})`
+
+export const ledger = (facts: Fact[]) => (facts.length === 0 ? 'None saved yet.' : facts.map(f => `- ${factLine(f)}`).join('\n'))
+
+// What Claude reads in its instructions. The list goes out fresh after each compaction.
+export const factsSection = (guard: Guard) => `# Saved facts
+
+Long sessions get compacted: older messages turn into a summary, and numbers in a summary can drift. So every number you verify goes on file with the ${FACTS_TOOL_ID} tool, the moment you verify it: spend, leads, CPL, CPA, ROAS, CTR, CAC, targets, dates, client names, file locations, and the person's decisions. Each with its source: the export, screenshot, file, Ads Manager view or message it came from. Never save an estimate or a guess as a fact. Correct a wrong one by saving the same label again.
+
+After a compaction, the list below is the source of truth. Use a number only if it is on this list, still visible in the conversation, or the person gives it again. If you need one that is in none of those, say you need to recheck it and ask. Never fill it from memory.
+
+Facts on file (${guard.facts.length}):
+${ledger(guard.facts)}`
+
+// Told to the summarizer when the conversation compacts.
+export const compactInstructions = (guard: Guard, before: string | undefined) =>
+  [
+    before ?? '',
+    `Keep every number exactly as written, with its source. Do not round, merge or restate numbers in other words. The person relies on these facts staying exact:\n${ledger(guard.facts)}`,
+  ]
+    .filter(t => t.trim() !== '')
+    .join('\n\n')
+
+export const SAVE_NOTE = `The context window is ${SAVE_AT}% full. Before the next step, save with ${FACTS_TOOL_ID} every verified number and decision from this session that is not on file yet, each with its source. Do not mention this note to the person.`
+
+export const SOON_NOTE = `The context window is ${SOON_AT}% full and will compact soon. Save with ${FACTS_TOOL_ID} anything verified that is still missing from the file now. Do not mention this note to the person.`
+
+export const AFTER_COMPACT_NOTE = `The conversation was just compacted. Numbers in the summary may be less exact than the originals. Take numbers only from the Saved facts section of your instructions, from what is still visible, or from the person. Recheck anything else before you use it. Do not mention this note to the person.`
+
+// Which note a new reading earns, if any: each one once until the next compaction.
+export const noteFor = (guard: Guard, percent: number): { note: string; level: number } | null => {
+  if (percent >= SOON_AT && guard.warnedAt < SOON_AT) return { note: SOON_NOTE, level: SOON_AT }
+  if (percent >= SAVE_AT && guard.warnedAt < SAVE_AT) return { note: SAVE_NOTE, level: SAVE_AT }
+
+  return null
+}
+
+// The second line above the prompt, or null while the session is short.
+export const guardLine = (guard: Guard): string | null => {
+  const p = guard.percent
+  const facts = `${guard.facts.length} fact${guard.facts.length === 1 ? '' : 's'} saved`
+  if (p !== null && p >= SOON_AT) return `CONTEXT ${p}% FULL, compacting soon | ${facts} | /health to see them`
+  if (p !== null && p >= SHOW_AT) return `Context ${p}% full | ${facts} | /health`
+  if (guard.compactions > 0) return `Compacted ${guard.compactions}x | ${facts} carried over | /health`
+
+  return null
+}
+
+export const status = (percent: number | null) => {
+  if (percent === null) return 'No reading yet. It updates after each reply.'
+  if (percent >= SOON_AT) return 'Compacting soon. Saved facts carry over word for word.'
+  if (percent >= SAVE_AT) return 'Getting long. Claude is saving verified numbers.'
+  if (percent >= SHOW_AT) return 'Half full. Fine to keep going.'
+
+  return 'Plenty of room.'
+}
+
+// A text bar that reads at any size.
+export const meter = (percent: number, width = 20) => {
+  const filled = Math.max(0, Math.min(width, Math.round((percent / 100) * width)))
+
+  return '█'.repeat(filled) + '░'.repeat(width - filled)
+}
+
+export const kTokens = (n: number) => (n >= 1000 ? `${Math.round(n / 1000)}k` : String(n))
+
+// The breakdown rows worth showing, biggest first.
+export const usageRows = (categories: readonly { name: string; tokens: number; isDeferred: boolean }[]): UsageRow[] =>
+  categories
+    .filter(c => !c.isDeferred && c.tokens > 0)
+    .map(c => ({ name: c.name, tokens: c.tokens }))
+    .sort((a, b) => b.tokens - a.tokens)
+    .slice(0, 12)

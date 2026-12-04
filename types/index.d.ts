@@ -20,8 +20,26 @@ export type Bar = {
   finished: { what: string; savedTo: string } | null
 }
 
+// A number Claude verified, kept word for word so a compaction cannot change it.
+export type Fact = { label: string; value: string; source: string; client: string }
+
+// One row of the context window's breakdown, as /context counts it.
+export type UsageRow = { name: string; tokens: number }
+
+export type Guard = {
+  facts: Fact[]
+  // The context window's fill after the last reply, 0 to 100.
+  percent: number | null
+  // The highest threshold Claude was already told about since the last compaction.
+  warnedAt: number
+  compactions: number
+  rows: UsageRow[]
+  // The weekly limit's use, 0 to 100, when the last response reported one.
+  weekly: number | null
+}
+
 declare module 'claude-code' {
   interface PluginState {
-    workbar: { bar: Shaped<Bar | null> }
+    workbar: { bar: Shaped<Bar | null>; guard: Shaped<Guard> }
   }
 }

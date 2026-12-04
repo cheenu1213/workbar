@@ -28,6 +28,10 @@ const engine = (on: On) => {
   on('prompt.submit', (_, e) => ({ text: e.text }))
   on('turn.complete', () => ({ text: '' }))
   on('prompt.compose', () => ({ sections: [{ id: 'intro', text: 'You are Claude.', scope: 'shared' as const }] }))
+  on('command.register', () => ({ value: undefined }) as never)
+  on('ui.open', () => ({ value: { isPlaced: true } }) as never)
+  on('session.append', () => ({ value: { uuid: 'x' } }) as never)
+  on('session.usage', () => ({ value: { startedAt: 0, context: { window: 200000, percent: 10 }, rateLimits: [] } }) as never)
 }
 
 const start = ($: Engine) => $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
@@ -187,10 +191,11 @@ test("Claude's instructions carry the Workbar section, after the engine's own", 
     outputStyle: null,
     traits: [],
   } as never)
-  const last = composed.sections.at(-1)
+  const ids = composed.sections.map(one => one.id)
+  const last = composed.sections.at(-2)
 
-  expect(composed.sections[0]?.id).toBe('intro')
-  expect(last?.id).toBe('workbar:guide')
+  expect(ids[0]).toBe('intro')
+  expect(ids.slice(-2)).toEqual(['workbar:guide', 'workbar:facts'])
   expect(last?.scope).toBe('session')
   expect(last?.text).toContain('Never mention the bar or these calls in the chat.')
   expect(last?.text).toContain('Tracking > 5P policy check > Targets from client economics > FAST diagnosis')

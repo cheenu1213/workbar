@@ -1,6 +1,6 @@
 {
   "name": "workbar",
-  "version": "0.1.0",
-  "description": "A plain text progress bar above the prompt for daily tasks: client, task, stage and percent, WAITING FOR YOU at gates, finding counts for audits and research, and a done line with where it was saved.",
+  "version": "0.2.0",
+  "description": "A plain text progress bar above the prompt for daily tasks: client, task, stage and percent, WAITING FOR YOU at gates, finding counts for audits and research, a done line with where it was saved, and a long session guard that keeps verified numbers exact through compaction.",
   "types": "./types/index.d.ts"
 }
