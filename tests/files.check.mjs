@@ -42,11 +42,15 @@ check(edit.includes('Follow that CLAUDE.md and the skill exactly, all rules and 
 check(edit.includes('Intake, Rough cut, Audio polish, Grade, Graphics and captions, Sound effects, Music bed, QC and 5P, Review, Export and save, Bake it in'), '/edit lists the 11 steps')
 check(edit.includes('"approve the cut list"') && edit.includes('"say export it"'), '/edit names both approvals')
 check(edit.includes('If I named one step only'), '/edit has the one step rule')
+check(edit.includes('Call start with the client, a short task name that is not edit (such as Captions), and just that step as its only stage'), '/edit says a single step needs the client and a name that is not edit')
 check(edit.includes('read its RUN.md'), '/edit has the resume rule')
 check(file('commands/report.md').includes('as the Full call deck unless I ask for the short deck or the scorecard slide.'), '/report says which format to build')
 check(file('commands/video.md').includes('AI UGC video'), '/video is the AI UGC video')
 
 check(readme.includes('`/bar-off`'), 'README has /bar-off')
+check(readme.includes('Claude cannot call either stage done, skip it, or finish the task past it until you answer.'), 'README says what an approval holds')
+check(readme.includes('That jump is open only when a job starts, before any stage is done in the session.'), 'README says when a job picked up again may jump')
+check(!readme.includes('Claude cannot move past either one until you answer'), 'README no longer says no approval can be passed')
 check(readme.includes('seven task commands'), 'README counts seven task commands')
 check(!/six (slash )?commands/.test(readme), 'README no longer says six commands')
 check(readme.includes('/edit` works only in a session opened in the Claude Video Editor folder'), 'README says where /edit works')
@@ -57,7 +61,7 @@ check(readme.includes('press Keep closed') && file('hooks/register.tsx').include
 check(readme.includes('replaced with `***`'), 'README says secrets are hidden on the Path')
 
 // A public repo: no home folder paths and no email addresses in any file.
-for (const path of ['README.md', 'hooks/stages.ts', 'hooks/actions.ts', 'hooks/register.tsx', 'hooks/guard.ts', 'hooks/path.ts', 'types/index.d.ts', 'tests/pane.test.tsx', 'tests/guard.test.tsx', 'tests/bar.test.tsx', 'tests/stages.test.ts', 'tests/workbar.test.tsx', ...presets.map(p => `commands/${p.key}.md`)]) {
+for (const path of ['README.md', 'hooks/stages.ts', 'hooks/actions.ts', 'hooks/register.tsx', 'hooks/guard.ts', 'hooks/path.ts', 'types/index.d.ts', 'tests/pane.test.tsx', 'tests/guard.test.tsx', 'tests/bar.test.tsx', 'tests/gates.test.tsx', 'tests/stages.test.ts', 'tests/workbar.test.tsx', ...presets.map(p => `commands/${p.key}.md`)]) {
   const text = file(path)
   check(!/[A-Za-z]:\\Users\\|\/Users\/|\/home\/[a-z]/.test(text), `${path} has no path with a user name`)
   check(!/[\w.+-]+@[\w-]+\.[a-z]{2,}/i.test(text.replace(/@anthropic-ai\/claude-code@[\d.]+/g, '')), `${path} has no email address`)

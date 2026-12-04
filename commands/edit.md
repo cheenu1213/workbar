@@ -16,7 +16,7 @@ Also stop wherever that CLAUDE.md says to, such as a blocked QC line or a step t
 
 Grade and Music bed are optional. When one does not apply, call skip for it and say so in one line. Never skip any other step.
 
-If I named one step only, do not run the 11 steps. Call start with a short task name and just that step as its only stage, then run that step.
+If I named one step only, do not run the 11 steps. Call start with the client, a short task name that is not edit (such as Captions), and just that step as its only stage, then run that step.
 
 If this resumes a job, read its RUN.md and call start with task edit and at set to the number of the stage it reached, so the bar starts there.
 

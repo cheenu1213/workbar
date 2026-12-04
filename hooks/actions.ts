@@ -2,7 +2,7 @@
 // a short reply for Claude, so tests can run every action directly.
 
 import type { Bar } from '../types'
-import { answer, barLine, clean, gateNeed, isHeld, newBar, presetOf, startAt, weeklyStages } from './stages'
+import { answer, barLine, clean, gateNeed, isHeld, newBar, presetOf, resume, startAt, weeklyStages } from './stages'
 
 export type ProgressInput = {
   action?: string
@@ -65,6 +65,16 @@ const start = (current: Bar | null, input: ProgressInput): Outcome => {
       if (isHeld(open)) {
         return { bar: open, reply: `Not moved: the person has not answered yet. Stop and wait for them to ${gateNeed(open) ?? 'answer'}. ${barLine(open)}` }
       }
+      // Work already done in this session: a jump forward never passes an approval the person has not given.
+      const gates = preset.gates ?? {}
+      const crossed =
+        open.done === 0 ? -1 : preset.stages.findIndex((name, i) => i >= open.done && i < at - 1 && Object.hasOwn(gates, name) && !open.answered.includes(i))
+
+      if (crossed !== -1) {
+        const name = preset.stages[crossed] ?? ''
+
+        return { bar: open, reply: `Not moved: "${name}" needs the person's approval first (${gates[name] ?? ''}). ${barLine(open)}` }
+      }
 
       return started(newBar(kind, open.client, preset.stages), at)
     }
@@ -72,6 +82,20 @@ const start = (current: Bar | null, input: ProgressInput): Outcome => {
     return started(newBar(kind, client, preset.stages), at)
   }
   const stages = names(input.stages)
+  const label = clean(input.task, 40) || 'Task'
+
+  // The same custom task, client and stages, still open: kept, as the guide says.
+  if (
+    current !== null &&
+    current.finished === null &&
+    current.kind === 'custom' &&
+    current.task === label &&
+    (client === '' || client === current.client) &&
+    stages.join('|') === current.stages.join('|') &&
+    (at <= 1 || at === current.done + 1)
+  ) {
+    return { bar: current, reply: `${KEPT} ${barLine(current)}` }
+  }
 
   if (stages.length === 0) {
     return {
@@ -81,11 +105,14 @@ const start = (current: Bar | null, input: ProgressInput): Outcome => {
     }
   }
 
-  return started(newBar('custom', client, stages, clean(input.task, 40) || 'Task'), at)
+  return started(newBar('custom', client, stages, label), at)
 }
 
 /** The person answered, by a reply or a question card. */
 export const answered = (current: Bar | null): Bar | null => (current === null ? null : answer(current))
+
+/** A prompt no person typed came in, such as a background notification or a scheduled task. */
+export const resumed = (current: Bar | null): Bar | null => (current === null ? null : resume(current))
 
 export const apply = (current: Bar | null, input: ProgressInput): Outcome => {
   if (input.action === 'start') return start(current, input)

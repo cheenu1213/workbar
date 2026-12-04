@@ -201,6 +201,18 @@ export const answer = (bar: Bar): Bar =>
     ? bar
     : { ...bar, waiting: null, answered: isHeld(bar) ? [...bar.answered, bar.done] : bar.answered }
 
+/** A prompt no person typed woke Claude: a plain wait ends, and an approval stays open. */
+export const resume = (bar: Bar): Bar => (bar.finished !== null || bar.waiting === null || isHeld(bar) ? bar : { ...bar, waiting: null })
+
+/** Claude stopped, or put up a question card, on the current stage: on an approval stage that is the ask. */
+export const stop = (bar: Bar, need: string): Bar => {
+  const gate = gateNeed(bar)
+
+  return gate === null || bar.answered.includes(bar.done)
+    ? { ...bar, waiting: need }
+    : { ...bar, waiting: gate, asked: bar.asked.includes(bar.done) ? bar.asked : [...bar.asked, bar.done] }
+}
+
 /** A bar that begins at a later stage, for a job picked up again. Stage 1 is the first. */
 export const startAt = (bar: Bar, at: number): Bar =>
   at > 1 && bar.stages.length > 0 ? { ...bar, done: Math.min(at - 1, bar.stages.length - 1) } : bar

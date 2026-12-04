@@ -1,9 +1,9 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Bar, Guard, PathRequest, UsageRow, UsageView } from '../types'
+import type { Bar, BarOff, Guard, PathRequest, UsageRow, UsageView } from '../types'
 
-import { answered, apply } from './actions'
+import { answered, apply, resumed } from './actions'
 import type { ProgressInput } from './actions'
 import {
   FACTS_TOOL,
@@ -36,11 +36,15 @@ import {
   usageRows,
 } from './guard'
 import { addStep, detailOf, startRequest, startsRequest, tokensOf, toolName } from './path'
-import { PRESETS, WEEKLY_CALLS, barLine, clientOf, newBar } from './stages'
+import { PRESETS, WEEKLY_CALLS, barLine, clientOf, isHeld, newBar, stop } from './stages'
 
 // The bar above the prompt. Change the shape tag when Bar's fields change, so a value an
 // earlier version stored is declined rather than misread.
 const bar = atom({ plugin: 'workbar', key: 'bar' } as const, null as Bar | null, { shape: 'bar-2' })
+// The task the person typed /bar-off on, or null. While it is set, Claude's calls for that
+// task do not bring the bar back.
+const off = atom({ plugin: 'workbar', key: 'off' } as const, null as BarOff | null, { shape: 'off-1' })
+const BAR_IS_OFF = 'The person turned the bar off for this task. Carry on without it, and do not start it again until the task changes.'
 
 // The long session guard: context fill, saved facts. Kept with the transcript, so a resumed
 // session still has its facts and /clear starts clean.
@@ -83,12 +87,12 @@ Use it for the person's daily tasks and any job with more than two steps: an acc
 
 Actions:
 - start: when you begin a task. task is a preset key (${KEYS.join(', ')}) plus client. A preset always uses the person's own stages, so pass none. For weekly, call start again as soon as you know the accounts, with the account names as stages. The bar adds "${WEEKLY_CALLS}" at the end. For any other skill or mode, pass its own steps as stages and a short task name. For anything else, split the task into stages (and steps) yourself before you start, then pass the stages. Starting replaces the bar: call it again when the person switches tasks, and not otherwise. A slash command (${KEYS.map(key => `/${key}`).join(', ')}) has already started its bar, so do not call start for it again. A start for the task and client already on the bar changes nothing.
-- start with at: to pick a job up again at a later stage, pass at, the number of the stage it reached. The bar begins there. This also moves a bar a slash command just started.
-- One step only: when the person asks for a single step of a preset, do not use the preset. Call start with a short task name and that one step as its only stage.
+- start with at: to pick a job up again at a later stage, pass at, the number of the stage it reached. The bar begins there. This also moves a bar a slash command just started. Once a stage is done in this session, a start with at is refused when it would pass an approval the person has not given.
+- One step only: when the person asks for a single step of a preset, do not use the preset. Call start with the client, a short task name that is not a preset key (such as Captions), and that one step as its only stage.
 - done: the current stage really finished. Only when its work is complete, never ahead of the work and never to show movement. skip: a stage that does not apply this time.
 - step: optional, for a stage you split into steps: steps_done of steps_total, sent only after a step really finishes.
 - wait: whenever you stop at a gate for the person's pick, approval, or input, with need: a few words on what you need from them. Send it before you ask.
-- Approvals: a stage listed below with an approval cannot be skipped. Send wait when you ask for the approval, then stop. Its done is refused until the person answers, however often you call it. If their answer is not the approval, send wait again before you stop.
+- Approvals: a stage listed below with an approval cannot be skipped. Send wait when you ask for the approval, then stop. Its done is refused until the person answers, however often you call it. Only the person's own reply or answered question card counts. A background notification or a question card that closed with no answer does not. If their answer is not the approval, send wait again before you stop.
 - findings: audits and research packs only. Each time you label findings, add how many new ones of each label: observed, pattern, inference, gap.
 - finish: when the task is done, with what (what got finished, a few words) and saved_to (where it was saved, or empty when it was not saved).
 - clear: removes the bar. Use it when the person dropped the task, or moved on to something else without finishing it. Never leave a stale bar up. To start the same task over from stage 1, call clear, then start.
@@ -185,12 +189,24 @@ const openHealth = ($: EngineInterface, isFull = false) =>
 // Tool calls of the main conversation since the module loaded. The guard also checks the fill
 // on every 5th one, so a long turn full of tool calls still gets its notes.
 let calls = 0
+// True while the reminder after a compaction could not be appended. The next check sends it.
+let owesAfterNote = false
+
+// The reminder after a compaction, with the facts file as it stands. A refused or failed
+// append is owed, like a refused 70% or 85% note.
+const sendAfterNote = async ($: EngineInterface) => {
+  const sent = (await $.session
+    .append({ message: { type: 'user', content: [{ type: 'text', text: afterCompactNote(await read($, guard)) }] } })
+    .catch(() => ({ deny: 'failed' }))) as { deny?: string } | undefined
+  owesAfterNote = sent?.deny !== undefined
+}
 
 // After each reply and during long turns: read the context fill, and at 70% and 85% tell
 // Claude to save what is missing. A level counts as told only once its note really went in,
 // so a refused note is sent again at the next check.
 const checkGuard = async ($: EngineInterface) => {
   try {
+    if (owesAfterNote) await sendAfterNote($)
     const reading = await measure($)
     let due: { note: string; level: number } | null = null
     await update(
@@ -315,8 +331,7 @@ export const register: Register = on => {
       await update($, guard, g => ({ ...g, compactions: g.compactions + 1, warnedAt: 0, percent: null, used: null, compactAt: null }), {
         lasts: 'transcript',
       })
-      const after = await read($, guard)
-      await $.session.append({ message: { type: 'user', content: [{ type: 'text', text: afterCompactNote(after) }] } }).catch(() => undefined)
+      await sendAfterNote($)
     }
 
     return done
@@ -540,6 +555,15 @@ export const register: Register = on => {
     if (e.agentId !== undefined) {
       return { result: 'Only the main conversation moves the workbar.' }
     }
+    // After /bar-off the bar stays off for that task. A start for another task brings it back.
+    const removed = await read($, off)
+    if (removed !== null) {
+      const input = e as unknown as ProgressInput
+      const fresh = input.action === 'start' ? apply(null, input).bar : null
+      const isSame = fresh === null || (fresh.kind === removed.kind && fresh.task === removed.task && (fresh.client === '' || fresh.client === removed.client))
+      if (isSame) return { result: BAR_IS_OFF }
+      await update($, off, () => null)
+    }
     let reply = ''
     await update($, bar, current => {
       const outcome = apply(current, e as unknown as ProgressInput)
@@ -588,11 +612,15 @@ export const register: Register = on => {
 
     if (key === BAR_OFF) {
       let had = false
+      let removed: BarOff | null = null
       await update($, bar, current => {
         had = current !== null
+        // An open task is remembered, so Claude's next call for it does not bring the bar back.
+        removed = current !== null && current.finished === null ? { kind: current.kind, task: current.task, client: current.client } : null
 
         return null
       })
+      if (removed !== null) await update($, off, () => removed)
 
       return { text: had ? 'The progress bar is off. It comes back with the next task.' : 'No progress bar is showing.', isTextDisplayOnly: true as const }
     }
@@ -602,7 +630,11 @@ export const register: Register = on => {
       // The client is what was typed before any file path, link or brief ID.
       // /weekly takes accounts or notes, not a client, so its bar always reads All accounts.
       const started = key === 'weekly' ? newBar('weekly', 'All accounts', []) : newBar(key, clientOf(e.args), preset?.stages ?? [])
-      await update($, bar, () => started)
+      // The same task for the same client, still open: the bar keeps its progress.
+      await update($, bar, current =>
+        current !== null && current.finished === null && current.kind === started.kind && current.client === started.client ? current : started,
+      )
+      await update($, off, () => null)
     }
 
     return next(e)
@@ -617,20 +649,24 @@ export const register: Register = on => {
     await update($, bar, current => {
       didSet = current !== null && current.finished === null && current.waiting === null
 
-      return didSet && current !== null ? { ...current, waiting: need } : current
+      return didSet && current !== null ? stop(current, need) : current
     })
     let isAnswered = false
 
     try {
       const result = await next(e)
-      isAnswered = true
+      // A refused or failed card, one that closed by itself while the person was away, and a
+      // request for more questions are not an answer.
+      const record = (result as { result?: unknown }).result as { afkTimeoutMs?: unknown; followUp?: unknown } | null | undefined
+      const isUnattended = typeof record === 'object' && record !== null && (record.afkTimeoutMs !== undefined || record.followUp === true)
+      isAnswered = result.deny === undefined && result.isError !== true && !isUnattended
 
       return result
     } finally {
       // Answered: back to work, whether this hook or Claude's own wait set the gate.
       // Not answered: only the wait this hook set comes down, and an approval stays open.
       if (isAnswered) await update($, bar, answered)
-      else if (didSet) await update($, bar, current => (current === null || current.waiting !== need ? current : { ...current, waiting: null }))
+      else if (didSet) await update($, bar, current => (current === null || isHeld(current) || current.waiting !== need ? current : { ...current, waiting: null }))
     }
   }).catch(($, e, next) => next(e))
 
@@ -640,7 +676,7 @@ export const register: Register = on => {
       await update($, bar, current =>
         current === null || current.finished !== null || current.waiting !== null
           ? current
-          : { ...current, waiting: 'your reply to carry on' },
+          : stop(current, 'your reply to carry on'),
       )
     }
     const done = await next(e)
@@ -649,15 +685,17 @@ export const register: Register = on => {
     return done
   })
 
-  // The person answered: back to work.
+  // The person answered: back to work. A prompt nobody typed answers nothing.
   on('prompt.submit', async ($, e, next) => {
     if (e.isMeta !== true) {
       // /facts, /health and /bar-off are not an answer: a gate stays up.
       const isQuiet = QUIET.has((e.command?.name ?? '').replace(/^workbar:/, ''))
-      if (!isQuiet) await update($, bar, answered)
-      // Only the person's own prompts start a request on the Path. A notification, a
-      // schedule, another session's message and the plugin's own display commands do not.
-      if (!isQuiet && startsRequest(e.origin as { kind?: string; asUser?: boolean } | undefined)) {
+      // Only the person's own prompts answer a gate or start a request on the Path. A
+      // notification, a schedule and another session's message wake Claude, so a plain wait
+      // ends, and an approval stays open. The plugin's own display commands change nothing.
+      const isPerson = startsRequest(e.origin as { kind?: string; asUser?: boolean } | undefined)
+      if (!isQuiet) await update($, bar, isPerson ? answered : resumed)
+      if (!isQuiet && isPerson) {
         await update($, path, list => startRequest(list, e.text))
         await update($, view, v => ({ ...v, request: null }))
       }

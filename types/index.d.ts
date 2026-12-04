@@ -24,6 +24,9 @@ export type Bar = {
   finished: { what: string; savedTo: string } | null
 }
 
+// The task whose bar the person removed with /bar-off. Its bar stays off until the task changes.
+export type BarOff = { kind: string; task: string; client: string }
+
 // A number Claude verified, kept word for word so a compaction cannot change it.
 export type Fact = { label: string; value: string; source: string; client: string }
 
@@ -66,6 +69,6 @@ export type Guard = {
 
 declare module 'claude-code' {
   interface PluginState {
-    workbar: { bar: Shaped<Bar | null>; guard: Shaped<Guard>; path: Shaped<PathRequest[]>; view: Shaped<UsageView> }
+    workbar: { bar: Shaped<Bar | null>; off: Shaped<BarOff | null>; guard: Shaped<Guard>; path: Shaped<PathRequest[]>; view: Shaped<UsageView> }
   }
 }

@@ -6,12 +6,12 @@ A plain text progress bar above the prompt while Claude works on a daily task:
 
 * It fills only when Claude reports that a stage (or a step inside one) really finished or was skipped. Skipped stages are counted at the end of the line, such as `1 skipped`.
 * The bar is never full and never reads 100% while a stage is still open. It shows at least one slot once anything is done.
-* At a gate it switches to `WAITING FOR YOU: <what Claude needs>`. Your reply or your answer to a question card puts it back to work. Typing `/facts`, `/health` or `/bar-off` does not count as an answer.
+* At a gate it switches to `WAITING FOR YOU: <what Claude needs>`. Your reply or your answer to a question card puts it back to work. Typing `/facts`, `/health` or `/bar-off` does not count as an answer. Nor does a background notification, a scheduled task, a message from another session, or a question card that was refused, failed, closed by itself while you were away, or came back asking for more questions.
 * Audits and research packs add a running count: Observed, Pattern, Inference, Gap.
 * When the task is done it shows one line: what got finished and where it was saved.
-* Starting another task starts a new bar. Starting the same task for the same client again keeps the progress.
+* Starting another task starts a new bar. Starting the same task for the same client again keeps the progress, whether you type its command again or Claude starts it again.
 * A job picked up again can start at the stage it reached.
-* `/bar-off` removes the bar. It comes back with the next task.
+* `/bar-off` removes the bar. Claude is told to leave it off for the task you were on. It comes back with the next task, or when you type a task command.
 
 ## Long session guard
 
@@ -25,7 +25,7 @@ Long chats get compacted: older messages become a summary, and numbers in a summ
 * At 70% and again at 85%, Claude is told to save anything verified that is still missing. The check runs after each reply, and inside a long turn on every 5th tool call and after any very large result. The reading comes from Claude's last response, so it is one step behind, and one huge result can pass both marks at once. If a note cannot be delivered it is sent again at the next check.
 * If autocompact is turned off, nothing says the chat will compact. The line reads `Context 91% full (180k of 197k) | 14 facts saved | run /compact soon`, and Claude is told you will need to run `/compact`.
 * If the engine sends no breakdown, the percent is the share of the whole window and the line says so: `Context 55% of the window | 14 facts saved | /health`. The 70% and 85% notes still go out on that number, but autocompact can come earlier than it suggests.
-* When the chat compacts, the summarizer is told to keep every saved number exact. This also covers a summary the engine works out ahead of time. Right after, Claude gets a reminder with the saved list as it stands, word for word. Claude is told to use only those numbers, what is still on screen, or what you give again, and to ask before using anything else.
+* When the chat compacts, the summarizer is told to keep every saved number exact. This also covers a summary the engine works out ahead of time. Right after, Claude gets a reminder with the saved list as it stands, word for word. If that reminder cannot be delivered it is sent again at the next check. Claude is told to use only those numbers, what is still on screen, or what you give again, and to ask before using anything else.
 * Claude's instructions also carry the saved list, but that copy only refreshes at a compaction. Between compactions it can be behind, so Claude is told that anything saved, corrected or removed since then wins, and that the tool's own list is always current.
 * `/health` opens Session health across the whole window, in large text, with three tabs (keys 1, 2 and 3):
   * Overview: how full the context is, the weekly limit, and the newest 40 saved facts. With more than 40 it says so.
@@ -93,8 +93,9 @@ The stage lists live in `hooks/stages.ts` too. To add a task, add it to `PRESETS
 Notes on the commands:
 
 * The client on the bar is what you type before any file path, link or brief ID. `/edit Client C, brief CB1: "C:\clips\take one.mp4"` shows Client C.
-* `/edit` has two approvals. The bar shows `WAITING FOR YOU: approve the cut list` inside Rough cut and `WAITING FOR YOU: say export it` at the end of Review. Claude cannot move past either one until you answer, and neither stage can be skipped. If your answer is not the approval, tell Claude what to change and it asks again.
-* In `/edit`, ask for one step only (such as captions) and the bar shows just that step. Resume a job and Claude reads its RUN.md and starts the bar at the stage it reached.
+* `/edit` has two approvals. The bar shows `WAITING FOR YOU: approve the cut list` inside Rough cut and `WAITING FOR YOU: say export it` at the end of Review. Claude cannot call either stage done, skip it, or finish the task past it until you answer. Only your own reply or your answer to a question card counts. If Claude stops inside one of these stages, the bar shows the approval and your next reply counts as the answer. If your answer is not the approval, tell Claude what to change and it asks again.
+* A job picked up again starts at the stage its RUN.md says it reached, so an approval given before the break is not asked for again. That jump is open only when a job starts, before any stage is done in the session. Once a stage is done in the session, Claude cannot jump past an approval you have not given.
+* In `/edit`, ask for one step only (such as captions) and the bar shows just that step, under its own short name with your client. Resume a job and Claude reads its RUN.md and starts the bar at the stage it reached.
 
 Any other skill or mode uses its own steps as the stages. Anything else gets split into stages before Claude starts. If another plugin has a command with the same name, `/workbar:audit` (and so on) always works.
 
