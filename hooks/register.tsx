@@ -3,72 +3,100 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import type { Bar, Guard, PathRequest, UsageRow, UsageView } from '../types'
 
-import { apply } from './actions'
+import { answered, apply } from './actions'
 import type { ProgressInput } from './actions'
 import {
-  AFTER_COMPACT_NOTE,
   FACTS_TOOL,
   FACTS_TOOL_ID,
   HEALTH_PANE,
+  LIMITS,
+  MAX_FACTS,
+  SHOWN_FACTS,
   SOON_AT,
+  afterCompactNote,
   compactInstructions,
   factLine,
   factsSection,
+  fillText,
   guardLine,
+  isSoon,
   kTokens,
   messageRows,
   meter,
+  modeOf,
   newGuard,
   noteFor,
   removeFacts,
   saveFacts,
+  soonToast,
   status,
   toCompact,
+  tokensText,
   toolRows,
   usageRows,
 } from './guard'
-import { addStep, detailOf, startRequest, tokensOf, toolName } from './path'
-import { PRESETS, WEEKLY_CALLS, barLine, newBar } from './stages'
+import { addStep, detailOf, startRequest, startsRequest, tokensOf, toolName } from './path'
+import { PRESETS, WEEKLY_CALLS, barLine, clientOf, newBar } from './stages'
 
 // The bar above the prompt. Change the shape tag when Bar's fields change, so a value an
 // earlier version stored is declined rather than misread.
-const bar = atom({ plugin: 'workbar', key: 'bar' } as const, null as Bar | null, { shape: 'bar-1' })
+const bar = atom({ plugin: 'workbar', key: 'bar' } as const, null as Bar | null, { shape: 'bar-2' })
 
 // The long session guard: context fill, saved facts. Kept with the transcript, so a resumed
 // session still has its facts and /clear starts clean.
-const guard = atom({ plugin: 'workbar', key: 'guard' } as const, newGuard(), { shape: 'guard-3' })
-// Claude's path, and which tab of Session health shows.
+const guard = atom({ plugin: 'workbar', key: 'guard' } as const, newGuard(), { shape: 'guard-4' })
+// Claude's path, and which tab of Session health shows. Both are kept for the running session
+// only, not with the transcript, so a resumed session starts with an empty Path.
 const path = atom({ plugin: 'workbar', key: 'path' } as const, [] as PathRequest[], { shape: 'path-1' })
 const view = atom({ plugin: 'workbar', key: 'view' } as const, { tab: 'overview', request: null } as UsageView, { shape: 'view-1' })
 
 const TOOL = 'progress'
 const TOOL_ID = 'mcp__workbar__progress'
-const COMMANDS = new Set(['audit', 'weekly', 'brief', 'video', 'research', 'report'])
+// Every preset has a slash command of the same name (commands/<key>.md).
+const KEYS = Object.keys(PRESETS)
+const COMMANDS = new Set(KEYS)
+// The person types this to remove the bar.
+const BAR_OFF = 'bar-off'
+// The plugin's own commands that only show or remove something. Typing one answers no gate.
+const QUIET = new Set(['facts', 'health', BAR_OFF])
 
-const stageList = (key: string) => (PRESETS[key]?.stages ?? []).join(' > ')
+// One line per preset for Claude: its skill, its stages, its approvals and what may be skipped.
+// The skill names come from PRESETS, so this text cannot drift from the commands.
+const presetLine = (key: string) => {
+  const preset = PRESETS[key]
+  if (preset === undefined) return ''
+  const runs = preset.mode === undefined ? preset.skill : `${preset.skill}, ${preset.mode}`
+  const stages = key === 'weekly' ? `one stage per account, then ${WEEKLY_CALLS}` : preset.stages.join(' > ')
+  const gates = Object.entries(preset.gates ?? {}).map(([stage, need]) => `${stage} (${need})`)
+  const approvals = gates.length === 0 ? '' : `. Approvals: ${gates.join(' and ')}`
+  const optional = (preset.optional ?? []).length === 0 ? '' : `. Skip when not needed: ${(preset.optional ?? []).join(', ')}`
+
+  return `- ${key} (${runs}): ${stages}${approvals}${optional}`
+}
 
 // What Claude reads in its instructions: when and how to move the bar.
 export const GUIDE = `# Workbar
 
 A one line progress bar above the person's prompt shows the task you are working on. Keep it true with the ${TOOL_ID} tool, from the main conversation only. Never mention the bar or these calls in the chat.
 
-Use it for the person's daily tasks and any job with more than two steps: an account audit, a weekly review, a creative brief, a video, a research pack, a client report, any other skill or mode, or anything else that runs in stages. Skip it for quick questions.
+Use it for the person's daily tasks and any job with more than two steps: an account audit, a weekly review, a creative brief, a video, a video edit, a research pack, a client report, any other skill or mode, or anything else that runs in stages. Skip it for quick questions.
 
 Actions:
-- start: when you begin a task. task is a preset key (audit, weekly, brief, video, research, report) plus client. A preset always uses the person's own stages, so pass none. For weekly, call start again as soon as you know the accounts, with the account names as stages; the bar adds "${WEEKLY_CALLS}" at the end. For any other skill or mode, pass its own steps as stages and a short task name. For anything else, split the task into stages (and steps) yourself before you start, then pass the stages. Starting replaces the bar: call it again when the person switches tasks, and not otherwise. A slash command (/audit, /weekly, /brief, /video, /research, /report) has already started its bar.
+- start: when you begin a task. task is a preset key (${KEYS.join(', ')}) plus client. A preset always uses the person's own stages, so pass none. For weekly, call start again as soon as you know the accounts, with the account names as stages. The bar adds "${WEEKLY_CALLS}" at the end. For any other skill or mode, pass its own steps as stages and a short task name. For anything else, split the task into stages (and steps) yourself before you start, then pass the stages. Starting replaces the bar: call it again when the person switches tasks, and not otherwise. A slash command (${KEYS.map(key => `/${key}`).join(', ')}) has already started its bar, so do not call start for it again. A start for the task and client already on the bar changes nothing.
+- start with at: to pick a job up again at a later stage, pass at, the number of the stage it reached. The bar begins there. This also moves a bar a slash command just started.
+- One step only: when the person asks for a single step of a preset, do not use the preset. Call start with a short task name and that one step as its only stage.
 - done: the current stage really finished. Only when its work is complete, never ahead of the work and never to show movement. skip: a stage that does not apply this time.
 - step: optional, for a stage you split into steps: steps_done of steps_total, sent only after a step really finishes.
 - wait: whenever you stop at a gate for the person's pick, approval, or input, with need: a few words on what you need from them. Send it before you ask.
+- Approvals: a stage listed below with an approval cannot be skipped. Send wait when you ask for the approval, then stop. Its done is refused until the person answers, however often you call it. If their answer is not the approval, send wait again before you stop.
 - findings: audits and research packs only. Each time you label findings, add how many new ones of each label: observed, pattern, inference, gap.
 - finish: when the task is done, with what (what got finished, a few words) and saved_to (where it was saved, or empty when it was not saved).
+- clear: removes the bar. Use it when the person dropped the task, or moved on to something else without finishing it. Never leave a stale bar up. To start the same task over from stage 1, call clear, then start.
 
 The presets and the skill each runs:
-- audit (senior-media-buyer, Account audit): ${stageList('audit')}
-- weekly (senior-media-buyer, Weekly review): one stage per account, then ${WEEKLY_CALLS}
-- brief (creative-brief, full brief): ${stageList('brief')}
-- video (ai-ugc-workflow): ${stageList('video')}
-- research (market-research, full research pack): ${stageList('research')}
-- report (client-report): ${stageList('report')}`
+${KEYS.map(presetLine).join('\n')}
+
+A slash command runs its named skill and nothing else. A skill counts as available when its name ends with the named skill, so anthropic-skills:senior-media-buyer is senior-media-buyer. If no such skill is available in this session, call clear, tell the person in one line which skill is missing, and stop. Never run a command's stages from memory without the skill. When the person asks for the same kind of work in plain words and the preset's skill is missing, do not use the preset. Start a task with your own stages instead.`
 
 const SCHEMA = {
   type: 'object',
@@ -80,7 +108,7 @@ const SCHEMA = {
     },
     task: {
       type: 'string',
-      description: 'start: audit, weekly, brief, video, research or report, or a short name for any other task.',
+      description: `start: a preset key (${KEYS.join(', ')}), or a short name for any other task.`,
     },
     client: { type: 'string', description: 'start: the client, as the person names it.' },
     stages: {
@@ -88,6 +116,7 @@ const SCHEMA = {
       items: { type: 'string' },
       description: "start: weekly's account names, another skill's own steps, or your own split. Not for the other presets.",
     },
+    at: { type: 'integer', minimum: 1, description: 'start: the stage number to begin at, for a job picked up again. Leave out to begin at stage 1.' },
     steps_done: { type: 'integer', minimum: 0, description: 'step: steps finished in the current stage.' },
     steps_total: { type: 'integer', minimum: 1, description: 'step: steps in the current stage.' },
     need: { type: 'string', description: 'wait: a few words on what you need from the person.' },
@@ -107,20 +136,26 @@ const FACTS_SCHEMA = {
     action: { type: 'string', enum: ['save', 'remove', 'list'], description: 'save new or corrected facts, remove wrong ones, or list what is on file.' },
     facts: {
       type: 'array',
-      description: 'save: the verified facts.',
+      description: `save: the verified facts, one per number. The file holds ${MAX_FACTS}. A fact with the same label and client replaces the old one.`,
       items: {
         type: 'object',
         properties: {
-          label: { type: 'string', description: 'What it is, such as "Client A roofing, 30 day CPL".' },
-          value: { type: 'string', description: 'The exact value as verified, with units and dates, such as "$37.08 (Aug 24 to Sep 22)".' },
-          source: { type: 'string', description: 'Where it came from: the export, screenshot, file or message.' },
-          client: { type: 'string', description: 'The client it belongs to, or empty.' },
+          label: {
+            type: 'string',
+            description: `What it is, such as "30 day CPL". The client goes in client, not here. At most ${LIMITS.label} characters.`,
+          },
+          value: {
+            type: 'string',
+            description: `The exact value as verified, with units and dates, such as "$37.08 (Aug 24 to Sep 22)". At most ${LIMITS.value} characters. A longer one is refused, not cut.`,
+          },
+          source: { type: 'string', description: `Where it came from: the export, screenshot, file or message. At most ${LIMITS.source} characters.` },
+          client: { type: 'string', description: `The client it belongs to, such as "Client A", or empty. At most ${LIMITS.client} characters.` },
         },
         required: ['label', 'value', 'source'],
       },
     },
     labels: { type: 'array', items: { type: 'string' }, description: 'remove: the labels to remove.' },
-    client: { type: 'string', description: 'remove: the client of those labels, or empty.' },
+    client: { type: 'string', description: 'remove: the client those labels were saved under, or empty when they were saved with none.' },
   },
   required: ['action'],
 }
@@ -139,11 +174,21 @@ const measure = async ($: EngineInterface) => {
   }
 }
 
+// Kept across sessions in the plugin's own store: true once the person pressed Keep closed in
+// Session health. It then stays closed at the start of a session until they type /health.
+const CLOSED_KEY = 'health-closed'
+
 // /health asks for the whole window; at session start it takes the ordinary seat beside the chat.
 const openHealth = ($: EngineInterface, isFull = false) =>
   $.ui.open({ id: HEALTH_PANE, title: 'Session health', columns: 60, ...(isFull ? { placement: 'full' as const } : {}) })
 
-// After each reply: read the context fill, and at 70% and 85% tell Claude to save what is missing.
+// Tool calls of the main conversation since the module loaded. The guard also checks the fill
+// on every 5th one, so a long turn full of tool calls still gets its notes.
+let calls = 0
+
+// After each reply and during long turns: read the context fill, and at 70% and 85% tell
+// Claude to save what is missing. A level counts as told only once its note really went in,
+// so a refused note is sent again at the next check.
 const checkGuard = async ($: EngineInterface) => {
   try {
     const reading = await measure($)
@@ -157,24 +202,24 @@ const checkGuard = async ($: EngineInterface) => {
           percent: reading.percent,
           used: reading.used,
           compactAt: reading.compactAt,
+          isAuto: reading.isAuto,
           rows: reading.rows.length > 0 ? reading.rows : g.rows,
           messages: reading.messages.length > 0 ? reading.messages : g.messages,
           tools: reading.tools.length > 0 ? reading.tools : g.tools,
           weekly: reading.weekly,
         }
-        const found = reading.percent === null ? null : noteFor(g, reading.percent)
-        due = found
+        due = reading.percent === null ? null : noteFor(g, reading.percent, reading)
 
-        return found === null ? next : { ...next, warnedAt: found.level }
+        return next
       },
       { lasts: 'transcript' },
     )
     const fired = due as { note: string; level: number } | null
     if (fired !== null) {
-      await $.session.append({ message: { type: 'user', content: [{ type: 'text', text: fired.note }] } })
-      if (fired.level >= SOON_AT) {
-        $.ui.toast('Context almost full. Claude is saving the verified numbers before it compacts.')
-      }
+      const sent = (await $.session.append({ message: { type: 'user', content: [{ type: 'text', text: fired.note }] } })) as { deny?: string } | undefined
+      if (sent?.deny !== undefined) return
+      await update($, guard, g => ({ ...g, warnedAt: Math.max(g.warnedAt, fired.level) }), { lasts: 'transcript' })
+      if (fired.level >= SOON_AT) $.ui.toast(soonToast(modeOf(reading)))
     }
   } catch {
     // No reading this time: the guard keeps its last one.
@@ -198,8 +243,14 @@ export const register: Register = on => {
       isDeferred: false,
     })
     await $.command.register({ name: 'health', description: 'Show the context window and the saved facts in large text' })
+    await $.command.register({ name: BAR_OFF, description: 'Remove the progress bar above the prompt' })
     await $.command.register({ name: 'facts', description: 'List the facts Claude saved this session' })
-    void openHealth($).catch(() => undefined)
+    // Session health opens by itself only where a person can see it, and only if they did
+    // not press Keep closed before. A store that cannot be read counts as not closed.
+    if (e.isInteractive && e.surface !== null) {
+      const isClosed = await $.store.get(CLOSED_KEY).then(value => value === true, () => false)
+      if (!isClosed) void openHealth($).catch(() => undefined)
+    }
 
     return next(e)
   })
@@ -230,6 +281,9 @@ export const register: Register = on => {
 
       return { result: current.facts.length === 0 ? 'No facts on file.' : current.facts.map(factLine).join('\n') }
     }
+    if (input.action !== 'save' && input.action !== 'remove') {
+      return { result: 'Unknown action. Nothing changed. Use save, remove or list.' }
+    }
     let reply = ''
     await update(
       $,
@@ -248,15 +302,21 @@ export const register: Register = on => {
   }).catch(() => ({ result: 'The facts file could not update this time.' }))
 
   // Before a compaction, the summarizer is told to keep every saved number exact. After it,
-  // Claude is reminded that the facts section is the source of truth.
+  // Claude is reminded to take numbers from the file, and the reminder carries the file.
+  // A summary worked out ahead of time (precompute) gets the same instructions, but it has
+  // not replaced anything yet, so the count, the warnings and the reminder wait.
   on('session.compact', async ($, e, next) => {
-    if (e.agentId !== undefined || e.trigger === 'precompute') return next(e)
+    if (e.agentId !== undefined) return next(e)
     const current = await read($, guard)
+    if (e.trigger === 'precompute') return next({ ...e, instructions: compactInstructions(current, e.instructions) })
     const done = await next({ ...e, instructions: compactInstructions(current, e.instructions) })
 
     if (done.skip === undefined) {
-      await update($, guard, g => ({ ...g, compactions: g.compactions + 1, warnedAt: 0, percent: null }), { lasts: 'transcript' })
-      await $.session.append({ message: { type: 'user', content: [{ type: 'text', text: AFTER_COMPACT_NOTE }] } }).catch(() => undefined)
+      await update($, guard, g => ({ ...g, compactions: g.compactions + 1, warnedAt: 0, percent: null, used: null, compactAt: null }), {
+        lasts: 'transcript',
+      })
+      const after = await read($, guard)
+      await $.session.append({ message: { type: 'user', content: [{ type: 'text', text: afterCompactNote(after) }] } }).catch(() => undefined)
     }
 
     return done
@@ -271,6 +331,8 @@ export const register: Register = on => {
       const input = e as unknown as Record<string, unknown>
       const step = { tool: toolName(e.tool), detail: detailOf(input), tokens: tokensOf(result) }
       await update($, path, list => addStep(list, step)).catch(() => undefined)
+      calls += 1
+      if (calls % 5 === 0 || step.tokens >= 2000) await checkGuard($)
     }
 
     return result
@@ -284,6 +346,11 @@ export const register: Register = on => {
     const v = await read($, view)
     const small = e.props.placement === 'widget'
     const setTab = (tab: UsageView['tab']) => () => void update($, view, cur => ({ ...cur, tab }))
+    // Keep closed: remembered across sessions first, then the pane goes.
+    const keepClosed = async () => {
+      await $.store.set(CLOSED_KEY, true).catch(() => undefined)
+      await $.ui.close({ id: HEALTH_PANE }).catch(() => undefined)
+    }
 
     const bars = (rows: UsageRow[], width = 12) => {
       const top = rows.reduce((n, r) => Math.max(n, r.tokens), 0)
@@ -298,18 +365,14 @@ export const register: Register = on => {
     const header = (
       <Box flexDirection="column">
         <Text size="title" weight="bold">
-          {g.percent === null ? 'No reading yet' : `${g.percent}% to autocompact`}
+          {fillText(g)}
         </Text>
         {g.percent !== null && (
           <Text size="title" weight="bold">
             {meter(g.percent, small ? 12 : 24)}
           </Text>
         )}
-        {g.used !== null && g.compactAt !== null && (
-          <Text size="heading">
-            {kTokens(g.used)} used of {kTokens(g.compactAt)} before it compacts
-          </Text>
-        )}
+        {tokensText(g) !== null && <Text size="heading">{tokensText(g)}</Text>}
       </Box>
     )
 
@@ -440,7 +503,7 @@ export const register: Register = on => {
         {tabs}
         {header}
         <Text size="heading" weight="semibold">
-          {status(g.percent)}
+          {status(g)}
         </Text>
         {(g.weekly !== null || g.compactions > 0) && (
           <Box flexDirection="column">
@@ -453,9 +516,20 @@ export const register: Register = on => {
             Saved facts: {g.facts.length}
           </Text>
           {g.facts.length === 0 && <Text size="heading">Claude saves each number here as it verifies it.</Text>}
-          {g.facts.slice(-40).map(f => (
+          {g.facts.length > SHOWN_FACTS && (
+            <Text size="heading">
+              Showing the newest {SHOWN_FACTS} of {g.facts.length}. /facts lists all.
+            </Text>
+          )}
+          {g.facts.slice(-SHOWN_FACTS).map(f => (
             <Text size="heading">{factLine(f)}</Text>
           ))}
+        </Box>
+        <Box flexDirection="column">
+          <Button key="keep-closed" variant="secondary" onPress={keepClosed}>
+            Keep closed
+          </Button>
+          <Text size="body">Closes this pane in every new session. Type /health to bring it back.</Text>
         </Box>
       </Box>
     )
@@ -499,6 +573,7 @@ export const register: Register = on => {
       } catch {
         // Show the last reading.
       }
+      await $.store.delete(CLOSED_KEY).catch(() => undefined)
       await openHealth($, true)
 
       return { text: 'Session health is open.', isTextDisplayOnly: true as const }
@@ -511,11 +586,22 @@ export const register: Register = on => {
     }
 
 
+    if (key === BAR_OFF) {
+      let had = false
+      await update($, bar, current => {
+        had = current !== null
+
+        return null
+      })
+
+      return { text: had ? 'The progress bar is off. It comes back with the next task.' : 'No progress bar is showing.', isTextDisplayOnly: true as const }
+    }
+
     if (COMMANDS.has(key)) {
       const preset = PRESETS[key]
-      const client = e.args.trim()
-      const started =
-        key === 'weekly' ? newBar('weekly', client || 'All accounts', []) : newBar(key, client, preset?.stages ?? [])
+      // The client is what was typed before any file path, link or brief ID.
+      // /weekly takes accounts or notes, not a client, so its bar always reads All accounts.
+      const started = key === 'weekly' ? newBar('weekly', 'All accounts', []) : newBar(key, clientOf(e.args), preset?.stages ?? [])
       await update($, bar, () => started)
     }
 
@@ -533,13 +619,18 @@ export const register: Register = on => {
 
       return didSet && current !== null ? { ...current, waiting: need } : current
     })
+    let isAnswered = false
 
     try {
-      return await next(e)
+      const result = await next(e)
+      isAnswered = true
+
+      return result
     } finally {
-      if (didSet) {
-        await update($, bar, current => (current === null || current.waiting !== need ? current : { ...current, waiting: null }))
-      }
+      // Answered: back to work, whether this hook or Claude's own wait set the gate.
+      // Not answered: only the wait this hook set comes down, and an approval stays open.
+      if (isAnswered) await update($, bar, answered)
+      else if (didSet) await update($, bar, current => (current === null || current.waiting !== need ? current : { ...current, waiting: null }))
     }
   }).catch(($, e, next) => next(e))
 
@@ -561,9 +652,15 @@ export const register: Register = on => {
   // The person answered: back to work.
   on('prompt.submit', async ($, e, next) => {
     if (e.isMeta !== true) {
-      await update($, bar, current => (current === null || current.waiting === null ? current : { ...current, waiting: null }))
-      await update($, path, list => startRequest(list, e.text))
-      await update($, view, v => ({ ...v, request: null }))
+      // /facts, /health and /bar-off are not an answer: a gate stays up.
+      const isQuiet = QUIET.has((e.command?.name ?? '').replace(/^workbar:/, ''))
+      if (!isQuiet) await update($, bar, answered)
+      // Only the person's own prompts start a request on the Path. A notification, a
+      // schedule, another session's message and the plugin's own display commands do not.
+      if (!isQuiet && startsRequest(e.origin as { kind?: string; asUser?: boolean } | undefined)) {
+        await update($, path, list => startRequest(list, e.text))
+        await update($, view, v => ({ ...v, request: null }))
+      }
     }
 
     return next(e)
@@ -573,7 +670,8 @@ export const register: Register = on => {
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const current = await read($, bar)
 
-    const extra = guardLine(await read($, guard))
+    const shownGuard = await read($, guard)
+    const extra = guardLine(shownGuard)
 
     if ((current === null && extra === null) || e.props.hasSurvey) {
       return next(e)
@@ -583,7 +681,7 @@ export const register: Register = on => {
     return (
       <Box flexDirection="column">
         {current !== null && <Text bold={current.waiting !== null}>{barLine(current)}</Text>}
-        {extra !== null && <Text bold={extra.startsWith('AUTOCOMPACT')}>{extra}</Text>}
+        {extra !== null && <Text bold={isSoon(shownGuard)}>{extra}</Text>}
       </Box>
     )
   })

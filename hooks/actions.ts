@@ -2,12 +2,13 @@
 // a short reply for Claude, so tests can run every action directly.
 
 import type { Bar } from '../types'
-import { PRESETS, barLine, clean, newBar, weeklyStages } from './stages'
+import { answer, barLine, clean, gateNeed, isHeld, newBar, presetOf, startAt, weeklyStages } from './stages'
 
 export type ProgressInput = {
   action?: string
   task?: string
   client?: string
+  at?: unknown
   stages?: unknown
   steps_done?: unknown
   steps_total?: unknown
@@ -29,21 +30,46 @@ const names = (value: unknown): string[] =>
 
 type Outcome = { bar: Bar | null; reply: string }
 
+const KEPT = 'Already started, kept as it is. To start it over from stage 1, call clear, then start.'
+
+const started = (bar: Bar, at: number): Outcome => {
+  const placed = startAt(bar, at)
+
+  return { bar: placed, reply: `Started${placed.done > 0 ? ` at stage ${placed.done + 1}` : ''}. ${barLine(placed)}` }
+}
+
 const start = (current: Bar | null, input: ProgressInput): Outcome => {
   const kind = clean(input.task, 40).toLowerCase()
-  const preset = PRESETS[kind]
+  const preset = presetOf(kind)
+  const at = count(input.at)
+  const client = clean(input.client, 40)
+  // The same task, still open: a slash command started it, or Claude called start twice.
+  const open = current !== null && current.finished === null && current.kind === kind ? current : null
 
   if (kind === 'weekly') {
-    const bar = newBar('weekly', input.client ?? 'All accounts', weeklyStages(names(input.stages)))
+    const stages = weeklyStages(names(input.stages))
 
-    return { bar, reply: `Started. ${barLine(bar)}` }
+    // Nothing new to list, or the same accounts again: the review keeps its progress.
+    if (open !== null && (stages.length === 0 || stages.join('|') === open.stages.join('|'))) {
+      return { bar: open, reply: `${KEPT} ${barLine(open)}` }
+    }
+
+    return started(newBar('weekly', client || open?.client || 'All accounts', stages), at)
   }
 
-  // A preset always runs on the person's own stages; stages passed for it are not used.
+  // A preset always runs on the person's own stages. Stages passed for it are not used.
   if (preset !== undefined) {
-    const bar = newBar(kind, input.client ?? '', preset.stages)
+    if (open !== null && (client === '' || client === open.client)) {
+      // Same task and client: kept, unless Claude places a job picked up again at its stage.
+      if (at <= 1 || at === open.done + 1) return { bar: open, reply: `${KEPT} ${barLine(open)}` }
+      if (isHeld(open)) {
+        return { bar: open, reply: `Not moved: the person has not answered yet. Stop and wait for them to ${gateNeed(open) ?? 'answer'}. ${barLine(open)}` }
+      }
 
-    return { bar, reply: `Started. ${barLine(bar)}` }
+      return started(newBar(kind, open.client, preset.stages), at)
+    }
+
+    return started(newBar(kind, client, preset.stages), at)
   }
   const stages = names(input.stages)
 
@@ -51,13 +77,15 @@ const start = (current: Bar | null, input: ProgressInput): Outcome => {
     return {
       bar: current,
       reply:
-        'Not started: give the stages. For another skill or mode, its own steps; for anything else, split the task into stages first.',
+        'Not started: give the stages. For another skill or mode, pass its own steps. For anything else, split the task into stages first.',
     }
   }
-  const bar = newBar('custom', input.client ?? '', stages, input.task === undefined || input.task === '' ? 'Task' : input.task)
 
-  return { bar, reply: `Started. ${barLine(bar)}` }
+  return started(newBar('custom', client, stages, clean(input.task, 40) || 'Task'), at)
 }
+
+/** The person answered, by a reply or a question card. */
+export const answered = (current: Bar | null): Bar | null => (current === null ? null : answer(current))
 
 export const apply = (current: Bar | null, input: ProgressInput): Outcome => {
   if (input.action === 'start') return start(current, input)
@@ -73,7 +101,8 @@ export const apply = (current: Bar | null, input: ProgressInput): Outcome => {
       const of = count(input.steps_total)
 
       if (of === 0) return { bar: current, reply: 'Give steps_total, the steps in the current stage.' }
-      next = { ...current, stepsTotal: of, stepsDone: Math.min(count(input.steps_done), of), waiting: null }
+      // A step never ends an approval the person has not answered.
+      next = { ...current, stepsTotal: of, stepsDone: Math.min(count(input.steps_done), of), waiting: isHeld(current) ? current.waiting : null }
       break
     }
     case 'done':
@@ -82,6 +111,23 @@ export const apply = (current: Bar | null, input: ProgressInput): Outcome => {
         return { bar: current, reply: 'The stages are not set yet. For weekly, call start with the account names as stages.' }
       }
       if (current.done >= total) return { bar: current, reply: 'Every stage is done. Call finish.' }
+      const need = gateNeed(current)
+
+      if (need !== null && input.action === 'skip') {
+        return { bar: current, reply: `Not skipped: "${current.stages[current.done] ?? ''}" holds the person's approval (${need}). It cannot be skipped.` }
+      }
+      // An approval stage finishes only after Claude asked: the first done turns into the question.
+      if (need !== null && !current.asked.includes(current.done)) {
+        const held = { ...current, waiting: need, asked: [...current.asked, current.done] }
+
+        return { bar: held, reply: `Not moved: this stage holds the person's approval. Ask them to ${need}, stop, and call done only after they do. ${barLine(held)}` }
+      }
+      // Asked, and no reply or answered question came since. Calling done again changes nothing.
+      if (need !== null && !current.answered.includes(current.done)) {
+        const held = { ...current, waiting: current.waiting ?? need }
+
+        return { bar: held, reply: `Not moved: the person has not answered yet. Stop and wait for them to ${need}. ${barLine(held)}` }
+      }
       next = {
         ...current,
         done: current.done + 1,
@@ -92,9 +138,19 @@ export const apply = (current: Bar | null, input: ProgressInput): Outcome => {
       }
       break
     }
-    case 'wait':
-      next = { ...current, waiting: clean(input.need, 80) || 'your pick' }
+    case 'wait': {
+      const need = gateNeed(current)
+      const at = current.done
+
+      // On an approval stage a wait asks for the approval, again if the last reply did not give it.
+      next = {
+        ...current,
+        waiting: clean(input.need, 80) || need || 'your pick',
+        asked: need === null || current.asked.includes(at) ? current.asked : [...current.asked, at],
+        answered: need === null ? current.answered : current.answered.filter(i => i !== at),
+      }
       break
+    }
     case 'findings': {
       if (current.findings === null) return { bar: current, reply: 'Findings are counted for audits and research packs only.' }
       const f = current.findings
@@ -109,7 +165,18 @@ export const apply = (current: Bar | null, input: ProgressInput): Outcome => {
       }
       break
     }
-    case 'finish':
+    case 'finish': {
+      // An approval the person never gave cannot be finished past. clear drops the task instead.
+      const gates = presetOf(current.kind)?.gates ?? {}
+      const open = current.stages.findIndex(
+        (name, i) => i >= current.done && Object.hasOwn(gates, name) && !(i === current.done && current.answered.includes(i)),
+      )
+
+      if (open !== -1) {
+        const name = current.stages[open] ?? ''
+
+        return { bar: current, reply: `Not finished: "${name}" needs the person's approval first (${gates[name] ?? ''}). If they dropped the task, call clear.` }
+      }
       next = {
         ...current,
         done: total,
@@ -119,6 +186,7 @@ export const apply = (current: Bar | null, input: ProgressInput): Outcome => {
         finished: { what: clean(input.what, 100) || `${current.task} finished`, savedTo: clean(input.saved_to, 100) },
       }
       break
+    }
     default:
       return { bar: current, reply: `Unknown action "${input.action ?? ''}". Use start, step, done, skip, wait, findings, finish or clear.` }
   }
