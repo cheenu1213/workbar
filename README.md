@@ -19,7 +19,11 @@ Long chats get compacted: older messages become a summary, and numbers in a summ
 * At 50% a second line shows above the prompt: `Context 62% to autocompact (248k of 400k) | 14 facts saved | /health`.
 * At 70% and again at 85%, Claude is told to save anything verified that is still missing.
 * When the chat compacts, the summarizer is told to keep every saved number exact, and the saved list goes back into Claude's instructions word for word. Claude is told to use only those numbers, what is still on screen, or what you give again, and to ask before using anything else.
-* `/health` opens Session health across the whole window, in title size text: how close autocompact is, where the context goes, the weekly limit, and every saved fact. It also sits beside the chat from the start of each session.
+* `/health` opens Session health across the whole window, in title size text, with three tabs (keys 1, 2 and 3):
+  * Overview: how close autocompact is, the weekly limit, and every saved fact.
+  * Context flow: what is in use, what the Messages row is made of, the heaviest tools, and what is free or reserved, each as a bar with its token count.
+  * Path: each prompt you sent and every step Claude took for it, with what each step brought back. Earlier request and Later request (keys [ and ]) walk between prompts.
+* Session health also sits beside the chat from the start of each session.
 * `/facts` lists the saved facts in the chat, for you only.
 
 ## Install
@@ -72,5 +76,6 @@ Either one takes effect in the next session you start.
 * `hooks/stages.ts`: the stages of each task and the line the bar draws
 * `hooks/actions.ts`: what each progress call does to the bar
 * `hooks/guard.ts`: the long session guard: thresholds, saved facts, what Claude is told
+* `hooks/path.ts`: Claude's path, the steps of each prompt
 * `commands/*.md`: the six slash commands
 * `tests/`: `claude plugin test` runs them

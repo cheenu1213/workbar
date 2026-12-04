@@ -24,7 +24,14 @@ export type Bar = {
 export type Fact = { label: string; value: string; source: string; client: string }
 
 // One row of the context window's breakdown, as /context counts it.
-export type UsageRow = { name: string; tokens: number }
+export type UsageRow = { name: string; tokens: number; kind?: string }
+
+// Claude's path: each prompt of the person, and the tool calls Claude made for it.
+export type PathStep = { tool: string; detail: string; tokens: number }
+export type PathRequest = { prompt: string; steps: PathStep[] }
+
+// Which tab of Session health shows, and which request the Path tab shows (null: the latest).
+export type UsageView = { tab: 'overview' | 'flow' | 'path'; request: number | null }
 
 export type Guard = {
   facts: Fact[]
@@ -37,12 +44,15 @@ export type Guard = {
   warnedAt: number
   compactions: number
   rows: UsageRow[]
+  // What the Messages row is made of, and the tools whose calls take the most.
+  messages: UsageRow[]
+  tools: UsageRow[]
   // The weekly limit's use, 0 to 100, when the last response reported one.
   weekly: number | null
 }
 
 declare module 'claude-code' {
   interface PluginState {
-    workbar: { bar: Shaped<Bar | null>; guard: Shaped<Guard> }
+    workbar: { bar: Shaped<Bar | null>; guard: Shaped<Guard>; path: Shaped<PathRequest[]>; view: Shaped<UsageView> }
   }
 }

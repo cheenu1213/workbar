@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Bar, Guard } from '../types'
+import type { Bar, Guard, PathRequest, UsageRow, UsageView } from '../types'
 
 import { apply } from './actions'
 import type { ProgressInput } from './actions'
@@ -16,6 +16,7 @@ import {
   factsSection,
   guardLine,
   kTokens,
+  messageRows,
   meter,
   newGuard,
   noteFor,
@@ -23,8 +24,10 @@ import {
   saveFacts,
   status,
   toCompact,
+  toolRows,
   usageRows,
 } from './guard'
+import { addStep, detailOf, startRequest, tokensOf, toolName } from './path'
 import { PRESETS, WEEKLY_CALLS, barLine, newBar } from './stages'
 
 // The bar above the prompt. Change the shape tag when Bar's fields change, so a value an
@@ -33,7 +36,10 @@ const bar = atom({ plugin: 'workbar', key: 'bar' } as const, null as Bar | null,
 
 // The long session guard: context fill, saved facts. Kept with the transcript, so a resumed
 // session still has its facts and /clear starts clean.
-const guard = atom({ plugin: 'workbar', key: 'guard' } as const, newGuard(), { shape: 'guard-2' })
+const guard = atom({ plugin: 'workbar', key: 'guard' } as const, newGuard(), { shape: 'guard-3' })
+// Claude's path, and which tab of Session health shows.
+const path = atom({ plugin: 'workbar', key: 'path' } as const, [] as PathRequest[], { shape: 'path-1' })
+const view = atom({ plugin: 'workbar', key: 'view' } as const, { tab: 'overview', request: null } as UsageView, { shape: 'view-1' })
 
 const TOOL = 'progress'
 const TOOL_ID = 'mcp__workbar__progress'
@@ -127,6 +133,8 @@ const measure = async ($: EngineInterface) => {
   return {
     ...toCompact(usage.context.breakdown, usage.context.percent),
     rows: usageRows(usage.context.breakdown?.categories ?? []),
+    messages: messageRows(usage.context.breakdown?.messageBreakdown),
+    tools: toolRows(usage.context.breakdown?.messageBreakdown),
     weekly: weekly === undefined ? null : Math.round(weekly.percentUsed),
   }
 }
@@ -144,7 +152,16 @@ const checkGuard = async ($: EngineInterface) => {
       $,
       guard,
       g => {
-        const next = { ...g, percent: reading.percent, used: reading.used, compactAt: reading.compactAt, rows: reading.rows.length > 0 ? reading.rows : g.rows, weekly: reading.weekly }
+        const next = {
+          ...g,
+          percent: reading.percent,
+          used: reading.used,
+          compactAt: reading.compactAt,
+          rows: reading.rows.length > 0 ? reading.rows : g.rows,
+          messages: reading.messages.length > 0 ? reading.messages : g.messages,
+          tools: reading.tools.length > 0 ? reading.tools : g.tools,
+          weekly: reading.weekly,
+        }
         const found = reading.percent === null ? null : noteFor(g, reading.percent)
         due = found
 
@@ -247,49 +264,188 @@ export const register: Register = on => {
 
 
 
-  // Session health: big, plain text, readable at any pane size.
+  // Every tool call of the main conversation joins Claude's path, with the size of its result.
+  on('tool.call', async ($, e, next) => {
+    const result = await next(e)
+    if (e.agentId === undefined && e.tool !== TOOL_ID && e.tool !== FACTS_TOOL_ID) {
+      const input = e as unknown as Record<string, unknown>
+      const step = { tool: toolName(e.tool), detail: detailOf(input), tokens: tokensOf(result) }
+      await update($, path, list => addStep(list, step)).catch(() => undefined)
+    }
+
+    return result
+  })
+
+  // Session health: big, plain text, readable at any pane size. Three tabs: Overview,
+  // Context flow (where the context goes) and Path (what Claude did for each prompt).
   on('ui.render', { component: 'Pane', requestId: HEALTH_PANE }, async ($, e) => {
-    const { Box, Text } = $.ui.resolve(e)
+    const { Box, Text, Button } = $.ui.resolve(e)
     const g = await read($, guard)
-    const total = g.rows.reduce((n, r) => n + r.tokens, 0)
+    const v = await read($, view)
     const small = e.props.placement === 'widget'
+    const setTab = (tab: UsageView['tab']) => () => void update($, view, cur => ({ ...cur, tab }))
+
+    const bars = (rows: UsageRow[], width = 12) => {
+      const top = rows.reduce((n, r) => Math.max(n, r.tokens), 0)
+
+      return rows.map(r => (
+        <Text size="heading">
+          {meter(top === 0 ? 0 : (r.tokens / top) * 100, width)} {kTokens(r.tokens)} {r.name}
+        </Text>
+      ))
+    }
+
+    const header = (
+      <Box flexDirection="column">
+        <Text size="title" weight="bold">
+          {g.percent === null ? 'No reading yet' : `${g.percent}% to autocompact`}
+        </Text>
+        {g.percent !== null && (
+          <Text size="title" weight="bold">
+            {meter(g.percent, small ? 12 : 24)}
+          </Text>
+        )}
+        {g.used !== null && g.compactAt !== null && (
+          <Text size="heading">
+            {kTokens(g.used)} used of {kTokens(g.compactAt)} before it compacts
+          </Text>
+        )}
+      </Box>
+    )
+
+    if (small) {
+      return (
+        <Box flexDirection="column" padding={1}>
+          {header}
+          <Text size="heading">Saved facts: {g.facts.length}</Text>
+        </Box>
+      )
+    }
+
+    const tabs = (
+      <Box flexDirection="row" gap={2}>
+        <Button key="tab-overview" hotkey="1" variant={v.tab === 'overview' ? 'primary' : 'secondary'} onPress={setTab('overview')}>
+          Overview
+        </Button>
+        <Button key="tab-flow" hotkey="2" variant={v.tab === 'flow' ? 'primary' : 'secondary'} onPress={setTab('flow')}>
+          Context flow
+        </Button>
+        <Button key="tab-path" hotkey="3" variant={v.tab === 'path' ? 'primary' : 'secondary'} onPress={setTab('path')}>
+          Path
+        </Button>
+      </Box>
+    )
+
+    if (v.tab === 'flow') {
+      const used = g.rows.filter(r => r.kind === 'used')
+      const free = g.rows.filter(r => r.kind === 'free')
+      const reserved = g.rows.filter(r => r.kind === 'buffer')
+
+      return (
+        <Box flexDirection="column" gap={2} padding={2}>
+          {tabs}
+          {header}
+          {g.rows.length === 0 && <Text size="heading">No breakdown yet. It fills in after Claude's next reply.</Text>}
+          {used.length > 0 && (
+            <Box flexDirection="column">
+              <Text size="title" weight="bold">
+                In use
+              </Text>
+              {bars(used)}
+            </Box>
+          )}
+          {g.messages.length > 0 && (
+            <Box flexDirection="column">
+              <Text size="title" weight="bold">
+                Inside Messages
+              </Text>
+              {bars(g.messages)}
+            </Box>
+          )}
+          {g.tools.length > 0 && (
+            <Box flexDirection="column">
+              <Text size="title" weight="bold">
+                Heaviest tools
+              </Text>
+              {bars(g.tools)}
+            </Box>
+          )}
+          {(free.length > 0 || reserved.length > 0) && (
+            <Box flexDirection="column">
+              <Text size="title" weight="bold">
+                Free and reserved
+              </Text>
+              {[...free, ...reserved].map(r => (
+                <Text size="heading">
+                  {kTokens(r.tokens)} {r.name}
+                </Text>
+              ))}
+            </Box>
+          )}
+        </Box>
+      )
+    }
+
+    if (v.tab === 'path') {
+      const list = await read($, path)
+      const at = v.request === null ? list.length - 1 : Math.min(v.request, list.length - 1)
+      const shown = list[at]
+      const go = (to: number) => () => void update($, view, cur => ({ ...cur, request: to }))
+
+      return (
+        <Box flexDirection="column" gap={2} padding={2}>
+          {tabs}
+          {shown === undefined ? (
+            <Text size="heading">No requests yet. Each prompt you send shows here with every step Claude took.</Text>
+          ) : (
+            <Box flexDirection="column" gap={1}>
+              <Box flexDirection="row" gap={2}>
+                {at > 0 && (
+                  <Button key="path-earlier" hotkey="[" onPress={go(at - 1)}>
+                    Earlier request
+                  </Button>
+                )}
+                <Text size="heading" weight="bold">
+                  Request {at + 1} of {list.length}
+                </Text>
+                {at < list.length - 1 && (
+                  <Button key="path-later" hotkey="]" onPress={go(at + 1)}>
+                    Later request
+                  </Button>
+                )}
+              </Box>
+              <Text size="title" weight="bold">
+                {shown.prompt === '' ? '(empty prompt)' : shown.prompt}
+              </Text>
+              <Text size="heading">
+                {shown.steps.length} step{shown.steps.length === 1 ? '' : 's'}, about {kTokens(shown.steps.reduce((n, s) => n + s.tokens, 0))} tokens brought back
+              </Text>
+              {shown.steps.length === 0 && <Text size="heading">No tool calls. Claude answered straight away.</Text>}
+              {shown.steps.map((step, i) => (
+                <Box flexDirection="column">
+                  <Text size="heading" weight="bold">
+                    {i + 1}. {step.tool} ({kTokens(step.tokens)})
+                  </Text>
+                  {step.detail !== '' && <Text size="body">{step.detail}</Text>}
+                </Box>
+              ))}
+            </Box>
+          )}
+        </Box>
+      )
+    }
 
     return (
       <Box flexDirection="column" gap={2} padding={2}>
-        <Box flexDirection="column">
-          <Text size="title" weight="bold">
-            {g.percent === null ? 'No reading yet' : `${g.percent}% to autocompact`}
-          </Text>
-          {g.percent !== null && (
-            <Text size="title" weight="bold">
-              {meter(g.percent, small ? 12 : 24)}
-            </Text>
-          )}
-          {g.used !== null && g.compactAt !== null && (
-            <Text size="heading">
-              {kTokens(g.used)} used of {kTokens(g.compactAt)} before it compacts
-            </Text>
-          )}
-          <Text size="heading" weight="semibold">
-            {status(g.percent)}
-          </Text>
-        </Box>
-        {!small && (g.weekly !== null || g.compactions > 0) && (
+        {tabs}
+        {header}
+        <Text size="heading" weight="semibold">
+          {status(g.percent)}
+        </Text>
+        {(g.weekly !== null || g.compactions > 0) && (
           <Box flexDirection="column">
             {g.weekly !== null && <Text size="heading">Weekly limit: {g.weekly}% used</Text>}
             {g.compactions > 0 && <Text size="heading">Compacted {g.compactions}x this session</Text>}
-          </Box>
-        )}
-        {!small && g.rows.length > 0 && (
-          <Box flexDirection="column">
-            <Text size="title" weight="bold">
-              Where it goes
-            </Text>
-            {g.rows.map(r => (
-              <Text size="heading">
-                {meter(total === 0 ? 0 : (r.tokens / total) * 100, 12)} {r.name}: {kTokens(r.tokens)}
-              </Text>
-            ))}
           </Box>
         )}
         <Box flexDirection="column">
@@ -297,7 +453,9 @@ export const register: Register = on => {
             Saved facts: {g.facts.length}
           </Text>
           {g.facts.length === 0 && <Text size="heading">Claude saves each number here as it verifies it.</Text>}
-          {!small && g.facts.slice(-40).map(f => <Text size="heading">{factLine(f)}</Text>)}
+          {g.facts.slice(-40).map(f => (
+            <Text size="heading">{factLine(f)}</Text>
+          ))}
         </Box>
       </Box>
     )
@@ -326,7 +484,18 @@ export const register: Register = on => {
     if (key === 'health') {
       try {
         const reading = await measure($)
-        await update($, guard, g => ({ ...g, ...reading, rows: reading.rows.length > 0 ? reading.rows : g.rows }), { lasts: 'transcript' })
+        await update(
+          $,
+          guard,
+          g => ({
+            ...g,
+            ...reading,
+            rows: reading.rows.length > 0 ? reading.rows : g.rows,
+            messages: reading.messages.length > 0 ? reading.messages : g.messages,
+            tools: reading.tools.length > 0 ? reading.tools : g.tools,
+          }),
+          { lasts: 'transcript' },
+        )
       } catch {
         // Show the last reading.
       }
@@ -393,6 +562,8 @@ export const register: Register = on => {
   on('prompt.submit', async ($, e, next) => {
     if (e.isMeta !== true) {
       await update($, bar, current => (current === null || current.waiting === null ? current : { ...current, waiting: null }))
+      await update($, path, list => startRequest(list, e.text))
+      await update($, view, v => ({ ...v, request: null }))
     }
 
     return next(e)

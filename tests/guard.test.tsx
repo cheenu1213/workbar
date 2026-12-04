@@ -196,3 +196,71 @@ test('the fill is measured toward autocompact, not the whole window', async ($, 
   expect(await band($)).toEqual(['Context 75% to autocompact (300k of 400k) | 0 facts saved | /health'])
   expect(seen.notes[0]).toContain('70% of the way to autocompact')
 })
+
+const pane = ($: Engine) =>
+  $.ui.mount({ plugin: 'workbar', component: 'Pane', requestId: 'workbar-health', surface: 'desktop', props: { placement: 'full' } } as never)
+const texts = async (ui: Awaited<ReturnType<typeof pane>>) => (await ui.findAll({ type: 'Text' })).map(t => t.text)
+
+test('Context flow shows what is in use, inside Messages, and the heaviest tools, in large text', async ($, on) => {
+  const seen = engine(on)
+  seen.breakdown = {
+    rawMaxTokens: 1000000,
+    categories: [
+      { name: 'Messages', tokens: 120000, isDeferred: false, kind: 'used', color: 'x' },
+      { name: 'MCP tools', tokens: 30000, isDeferred: false, kind: 'used', color: 'x' },
+      { name: 'Free space', tokens: 250000, isDeferred: false, kind: 'free', color: 'x' },
+      { name: 'Autocompact buffer', tokens: 600000, isDeferred: false, kind: 'buffer', color: 'x' },
+    ],
+    messageBreakdown: {
+      toolCallTokens: 10000,
+      toolResultTokens: 80000,
+      attachmentTokens: 0,
+      assistantMessageTokens: 20000,
+      userMessageTokens: 10000,
+      redirectedContextTokens: 0,
+      unattributedTokens: 0,
+      toolCallsByType: [{ name: 'mcp__Facebook_Meta_Ads_Connector__ads_get_ad_entities', callTokens: 1000, resultTokens: 60000 }],
+      attachmentsByType: [],
+    },
+  }
+  await start($)
+  await turn($)
+  const ui = await pane($)
+  await ui.press({ key: 'tab-flow' })
+  const shown = await texts(ui)
+  await ui.unmount()
+
+  expect(shown).toContain('In use')
+  expect(shown).toContain('████████████ 120k Messages')
+  expect(shown).toContain('████████████ 80k Tool results')
+  expect(shown).toContain('████████████ 61k Facebook_Meta_Ads_Connector ads_get_ad_entities')
+  expect(shown).toContain('600k Autocompact buffer')
+})
+
+test('Path shows each prompt and every step Claude took, and walks between requests', async ($, on) => {
+  engine(on)
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  on('tool.call', () => ({ result: 'x'.repeat(4000) }) as never)
+  await start($)
+  await $.prompt.submit({ text: 'Audit Client A' } as never)
+  await $.tool.call({ tool: 'Read', file_path: '/exports/client-a.csv', tool_use_id: 'a' } as never)
+  await $.prompt.submit({ text: 'Now the brief' } as never)
+  await $.tool.call({ tool: 'Skill', skill: 'creative-brief', tool_use_id: 'b' } as never)
+  await $.tool.call({ tool: 'mcp__Google_Drive__search_files', query: 'Client A briefs', tool_use_id: 'c' } as never)
+  const ui = await pane($)
+  await ui.press({ key: 'tab-path' })
+  let shown = await texts(ui)
+
+  expect(shown).toContain('Request 2 of 2')
+  expect(shown).toContain('Now the brief')
+  expect(shown).toContain('1. Skill (1k)')
+  expect(shown).toContain('2. Google Drive: search files (1k)')
+  expect(shown).toContain('Client A briefs')
+
+  await ui.press({ key: 'path-earlier' })
+  shown = await texts(ui)
+  await ui.unmount()
+  expect(shown).toContain('Request 1 of 2')
+  expect(shown).toContain('1. Read (1k)')
+  expect(shown).toContain('/exports/client-a.csv')
+})

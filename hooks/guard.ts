@@ -21,6 +21,8 @@ export const newGuard = (): Guard => ({
   warnedAt: 0,
   compactions: 0,
   rows: [],
+  messages: [],
+  tools: [],
   weekly: null,
 })
 
@@ -156,9 +158,44 @@ export const meter = (percent: number, width = 24) => {
 export const kTokens = (n: number) => (n >= 1000 ? `${Math.round(n / 1000)}k` : String(n))
 
 // The breakdown rows worth showing, biggest first.
-export const usageRows = (categories: readonly { name: string; tokens: number; isDeferred: boolean }[]): UsageRow[] =>
+export const usageRows = (categories: readonly Category[]): UsageRow[] =>
   categories
     .filter(c => !c.isDeferred && c.tokens > 0)
-    .map(c => ({ name: c.name, tokens: c.tokens }))
+    .map(c => ({ name: c.name, tokens: c.tokens, kind: c.kind ?? 'used' }))
     .sort((a, b) => b.tokens - a.tokens)
-    .slice(0, 12)
+    .slice(0, 14)
+
+type MessageBreakdown = {
+  toolCallTokens: number
+  toolResultTokens: number
+  attachmentTokens: number
+  assistantMessageTokens: number
+  userMessageTokens: number
+  redirectedContextTokens: number
+  unattributedTokens: number
+  toolCallsByType: readonly { name: string; callTokens: number; resultTokens: number }[]
+}
+
+// What the Messages row is made of, in plain words, biggest first.
+export const messageRows = (m: MessageBreakdown | undefined): UsageRow[] =>
+  m === undefined
+    ? []
+    : [
+        { name: 'Tool results', tokens: m.toolResultTokens },
+        { name: 'Tool calls', tokens: m.toolCallTokens },
+        { name: "Claude's replies", tokens: m.assistantMessageTokens },
+        { name: 'Your messages', tokens: m.userMessageTokens },
+        { name: 'Attachments and reminders', tokens: m.attachmentTokens },
+        { name: 'Setup context', tokens: m.redirectedContextTokens },
+        { name: 'Other', tokens: m.unattributedTokens },
+      ]
+        .filter(r => r.tokens > 0)
+        .sort((a, b) => b.tokens - a.tokens)
+
+// The tools whose calls and results take the most, heaviest first.
+export const toolRows = (m: MessageBreakdown | undefined): UsageRow[] =>
+  (m?.toolCallsByType ?? [])
+    .map(t => ({ name: t.name.replace(/^mcp__/, '').replace(/__/g, ' '), tokens: t.callTokens + t.resultTokens }))
+    .filter(r => r.tokens > 0)
+    .sort((a, b) => b.tokens - a.tokens)
+    .slice(0, 10)
