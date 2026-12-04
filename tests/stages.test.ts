@@ -22,6 +22,7 @@ test('each preset carries the stages asked for, in order', () => {
     'Concepts',
     'Angles',
     'Hooks',
+    'Formats',
     'Video, static, or form brief',
     'QC and 5P',
     'Ready check',
@@ -66,11 +67,11 @@ test('finish leaves one line: what got finished and where it was saved', () => {
   const bar = apply(audit(), {
     action: 'finish',
     what: 'audit approved, 3 calls',
-    saved_to: 'Drive > 02 Clients and Ad Account Scenarios > Client A',
+    saved_to: 'Drive > Clients > Client A',
   }).bar
 
   expect(bar === null ? '' : barLine(bar)).toBe(
-    'Client A | Account audit | DONE: audit approved, 3 calls | Saved to: Drive > 02 Clients and Ad Account Scenarios > Client A',
+    'Client A | Account audit | DONE: audit approved, 3 calls | Saved to: Drive > Clients > Client A',
   )
 })
 

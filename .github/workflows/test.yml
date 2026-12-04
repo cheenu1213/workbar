@@ -26,3 +26,5 @@ jobs:
         run: claude plugin validate .
       - name: Run the tests
         run: claude plugin test .
+      - name: Check the command files and the README
+        run: node tests/files.check.mjs

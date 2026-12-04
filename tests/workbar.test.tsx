@@ -66,9 +66,9 @@ test('every command starts its own stages', async ($, on) => {
   await start($)
 
   await command($, 'brief', 'Client B')
-  expect(await line($)).toBe('Client B | Creative brief | Stage 1 of 10: Inputs [..........] 0%')
+  expect(await line($)).toBe('Client B | Creative brief | Stage 1 of 11: Inputs [..........] 0%')
   await command($, 'video', 'Client C')
-  expect(await line($)).toBe('Client C | Video edit | Stage 1 of 7: Brief [..........] 0%')
+  expect(await line($)).toBe('Client C | AI UGC video | Stage 1 of 7: Brief [..........] 0%')
   await command($, 'research', 'Client D')
   expect(await line($)).toContain('Client D | Research pack | Stage 1 of 9: Scope and evidence [..........] 0% | Observed 0')
   await command($, 'report', 'Client A')
@@ -110,17 +110,17 @@ test('when Claude stops mid task without saying why, the bar waits on the person
   await progress($, { action: 'done' })
   await $.turn.complete({ turnId: 't1', reason: 'answer', answer: '', durationMs: 0, isAborted: false })
 
-  expect(await line($)).toContain('WAITING FOR YOU: your reply to carry on | Stage 2 of 10: Insight summary')
+  expect(await line($)).toContain('WAITING FOR YOU: your reply to carry on | Stage 2 of 11: Insight summary')
 })
 
 test('the done line stays, and switching tasks starts a new bar', async ($, on) => {
   engine(on)
   await start($)
   await command($, 'report', 'Client A')
-  await progress($, { action: 'finish', what: '22 slide call deck', saved_to: 'Drive > 02 Clients and Ad Account Scenarios > Client A' })
+  await progress($, { action: 'finish', what: '22 slide call deck', saved_to: 'Drive > Clients > Client A' })
 
   expect(await line($)).toBe(
-    'Client A | Client report | DONE: 22 slide call deck | Saved to: Drive > 02 Clients and Ad Account Scenarios > Client A',
+    'Client A | Client report | DONE: 22 slide call deck | Saved to: Drive > Clients > Client A',
   )
   await $.turn.complete({ turnId: 't1', reason: 'answer', answer: '', durationMs: 0, isAborted: false })
   expect(await line($)).toContain('DONE: 22 slide call deck')
